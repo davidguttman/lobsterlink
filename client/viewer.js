@@ -46,7 +46,6 @@ let pendingMousemove = null;
 let mousemoveRafId = null;
 
 // --- Touch state ---
-const TOUCH_TAP_MAX_DISTANCE = 12;
 const TOUCH_MOUSE_SUPPRESS_MS = 800;
 let activeTouchGesture = null;
 let suppressMouseUntil = 0;
@@ -196,6 +195,7 @@ function connect(hostPeerId) {
 }
 
 function handleDisconnect(reason) {
+  cancelTouchGesture();
   if (hostStoppedReceived) return;
 
   setStatus('Disconnected', '');
@@ -283,6 +283,7 @@ function updateDebugPanel() {
 }
 
 function cleanup() {
+  cancelTouchGesture();
   if (dataConn) {
     try { dataConn.close(); } catch (e) {}
     dataConn = null;
@@ -1030,6 +1031,7 @@ document.addEventListener('mouseup', handleDocumentMouseup, true);
 // clickCount:0 tells Blink *not* to synthesize a 'click' on this release —
 // we just need to cancel the drag without triggering a stray activation.
 window.addEventListener('blur', () => {
+  cancelTouchGesture();
   if (!dragActive) return;
   dragActive = false;
   if (!dataConn || !dataConn.open) return;
@@ -1057,112 +1059,93 @@ video.addEventListener('wheel', (e) => {
   });
 }, { passive: false });
 
+// One finger points, holds, and drags; two fingers scroll. Never convert a
+// scroll back into a held pointer until all fingers have lifted.
+function sendTouchPointer(action, touch, clickCount = 1) {
+  const { x, y } = mapCoords(touch);
+  sendInput({
+    type: 'mouse', action, x, y, button: 'left',
+    buttons: action === 'up' ? 0 : 1, clickCount, modifiers: 0
+  });
+}
+
+function cancelTouchGesture() {
+  const gesture = activeTouchGesture;
+  activeTouchGesture = null;
+  if (gesture?.mode === 'pointer') {
+    sendTouchPointer('up', gesture.lastTouch, 0);
+  }
+}
+
+function touchCenter(touches) {
+  return {
+    clientX: (touches[0].clientX + touches[1].clientX) / 2,
+    clientY: (touches[0].clientY + touches[1].clientY) / 2
+  };
+}
+
 video.addEventListener('touchstart', (e) => {
+  preventDefaultIfPossible(e);
+  suppressMouseUntil = performance.now() + TOUCH_MOUSE_SUPPRESS_MS;
   if (e.touches.length !== 1) {
-    activeTouchGesture = null;
+    cancelTouchGesture();
+    if (e.touches.length === 2) {
+      activeTouchGesture = { mode: 'scroll', lastTouch: touchCenter(e.touches) };
+    }
     return;
   }
-
-  preventDefaultIfPossible(e);
-  if (isMobileInputMode) {
-    maintainMobileKeyboardFocus();
-  }
+  if (activeTouchGesture) return;
+  if (isMobileInputMode) maintainMobileKeyboardFocus();
   const touch = e.touches[0];
-  suppressMouseUntil = performance.now() + TOUCH_MOUSE_SUPPRESS_MS;
-  activeTouchGesture = {
-    identifier: touch.identifier,
-    startClientX: touch.clientX,
-    startClientY: touch.clientY,
-    lastClientX: touch.clientX,
-    lastClientY: touch.clientY,
-    moved: false
-  };
+  activeTouchGesture = { mode: 'pointer', identifier: touch.identifier, lastTouch: touch };
+  sendTouchPointer('down', touch);
 }, { passive: false });
 
 video.addEventListener('touchmove', (e) => {
   if (!activeTouchGesture) return;
-
-  const touch = findTouchById(e.touches, activeTouchGesture.identifier) || e.touches[0];
-  if (!touch) return;
-
   preventDefaultIfPossible(e);
-
-  const totalDx = touch.clientX - activeTouchGesture.startClientX;
-  const totalDy = touch.clientY - activeTouchGesture.startClientY;
-  if (!activeTouchGesture.moved && Math.hypot(totalDx, totalDy) >= TOUCH_TAP_MAX_DISTANCE) {
-    activeTouchGesture.moved = true;
+  suppressMouseUntil = performance.now() + TOUCH_MOUSE_SUPPRESS_MS;
+  if (activeTouchGesture.mode === 'scroll') {
+    if (e.touches.length !== 2) return;
+    const center = touchCenter(e.touches);
+    const dx = center.clientX - activeTouchGesture.lastTouch.clientX;
+    const dy = center.clientY - activeTouchGesture.lastTouch.clientY;
+    activeTouchGesture.lastTouch = center;
+    if (!dx && !dy) return;
+    const { x, y } = mapCoords(center);
+    sendInput({ type: 'mouse', action: 'wheel', x, y, deltaX: -dx, deltaY: -dy });
+    return;
   }
-
-  const dx = touch.clientX - activeTouchGesture.lastClientX;
-  const dy = touch.clientY - activeTouchGesture.lastClientY;
-  activeTouchGesture.lastClientX = touch.clientX;
-  activeTouchGesture.lastClientY = touch.clientY;
-
-  if (!dx && !dy) return;
-
-  const { x, y } = mapCoords(touch);
-  sendInput({
-    type: 'mouse',
-    action: 'wheel',
-    x,
-    y,
-    deltaX: -dx,
-    deltaY: -dy
-  });
+  const touch = findTouchById(e.touches, activeTouchGesture.identifier);
+  if (!touch) { cancelTouchGesture(); return; }
+  activeTouchGesture.lastTouch = touch;
+  sendTouchPointer('move', touch);
 }, { passive: false });
 
 video.addEventListener('touchend', (e) => {
   if (!activeTouchGesture) return;
-
-  const touch = findTouchById(e.changedTouches, activeTouchGesture.identifier);
-  if (!touch) {
-    activeTouchGesture = null;
-    return;
-  }
-
   preventDefaultIfPossible(e);
   suppressMouseUntil = performance.now() + TOUCH_MOUSE_SUPPRESS_MS;
-
-  const totalDx = touch.clientX - activeTouchGesture.startClientX;
-  const totalDy = touch.clientY - activeTouchGesture.startClientY;
-  const isTap = !activeTouchGesture.moved && Math.hypot(totalDx, totalDy) < TOUCH_TAP_MAX_DISTANCE;
-
-  if (isTap) {
-    if (isMobileInputMode) {
-      maintainMobileKeyboardFocus();
-    }
-    const { x, y } = mapCoords(touch);
-    sendInput({
-      type: 'mouse',
-      action: 'down',
-      x,
-      y,
-      button: 'left',
-      buttons: 1,
-      clickCount: 1,
-      modifiers: 0
-    });
-    sendInput({
-      type: 'mouse',
-      action: 'up',
-      x,
-      y,
-      button: 'left',
-      buttons: 0,
-      clickCount: 1,
-      modifiers: 0
-    });
+  if (activeTouchGesture.mode === 'scroll') {
+    if (!e.touches.length) activeTouchGesture = null;
+    return;
   }
-
+  const touch = findTouchById(e.changedTouches, activeTouchGesture.identifier);
+  if (!touch) return;
   activeTouchGesture = null;
+  sendTouchPointer('up', touch);
 }, { passive: false });
 
 video.addEventListener('touchcancel', (e) => {
-  if (!activeTouchGesture) return;
   preventDefaultIfPossible(e);
-  activeTouchGesture = null;
+  cancelTouchGesture();
   suppressMouseUntil = performance.now() + TOUCH_MOUSE_SUPPRESS_MS;
 }, { passive: false });
+
+window.addEventListener('pagehide', cancelTouchGesture);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) cancelTouchGesture();
+});
 
 video.addEventListener('contextmenu', (e) => e.preventDefault());
 

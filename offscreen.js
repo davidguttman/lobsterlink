@@ -168,6 +168,7 @@ function setupPeer() {
   peer.on('connection', (conn) => {
     log('[LOBSTERLINK:offscreen] Data connection from viewer (waiting for open)');
     dataConnection = conn;
+    let heldPointer = null;
 
     conn.on('open', () => {
       log('[LOBSTERLINK:offscreen] Data channel open, notifying background');
@@ -179,6 +180,12 @@ function setupPeer() {
 
     conn.on('data', (data) => {
       const evt = typeof data === 'string' ? JSON.parse(data) : data;
+
+      if (evt.type === 'mouse') {
+        if (evt.action === 'down' && evt.button === 'left') heldPointer = { x: evt.x, y: evt.y };
+        if (evt.action === 'move' && heldPointer) heldPointer = { x: evt.x, y: evt.y };
+        if (evt.action === 'up' && evt.button === 'left') heldPointer = null;
+      }
 
       if (INPUT_TYPES.has(evt.type)) {
         if (evt.type !== 'mouse' || evt.action !== 'move') {
@@ -194,6 +201,15 @@ function setupPeer() {
 
     conn.on('close', () => {
       log('[LOBSTERLINK:offscreen] Data connection closed');
+      // The viewer cannot send a release over a dead channel. Release locally
+      // through the host's input path, without generating a stray click.
+      if (heldPointer) {
+        chrome.runtime.sendMessage({ action: 'inputEvent', event: {
+          type: 'mouse', action: 'up', button: 'left', buttons: 0,
+          ...heldPointer, clickCount: 0, modifiers: 0
+        } });
+        heldPointer = null;
+      }
       dataConnection = null;
       chrome.runtime.sendMessage({ action: 'viewerDisconnected' });
     });
