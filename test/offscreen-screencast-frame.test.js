@@ -12,6 +12,7 @@ function loadOffscreen({ imageWidth, imageHeight, imageDimensions } = {}) {
   let imageIndex = 0;
   const drawCalls = [];
   const peerHandlers = {};
+  const messages = [];
 
   const context = {
     console,
@@ -26,7 +27,7 @@ function loadOffscreen({ imageWidth, imageHeight, imageDimensions } = {}) {
             runtimeListener = listener;
           }
         },
-        sendMessage: () => Promise.resolve()
+        sendMessage: (message) => { messages.push(message); return Promise.resolve(); }
       }
     },
     document: {
@@ -78,7 +79,7 @@ function loadOffscreen({ imageWidth, imageHeight, imageDimensions } = {}) {
   vm.runInContext(source, context, { filename: 'offscreen.js' });
 
   expect(runtimeListener).toBeTypeOf('function');
-  return { runtimeListener, drawCalls, peerHandlers };
+  return { runtimeListener, drawCalls, peerHandlers, messages };
 }
 
 function send(runtimeListener, message) {
@@ -166,5 +167,35 @@ describe('offscreen screencast frame drawing', () => {
     await Promise.resolve();
 
     expect(drawCalls).toEqual([]);
+  });
+});
+
+
+describe('offscreen held pointer disconnection', () => {
+  it('releases a held left button if the viewer channel disappears', () => {
+    const h = loadOffscreen();
+    send(h.runtimeListener, { action: 'offscreen:startHostScreencast', width: 800, height: 600 });
+    const handlers = {};
+    h.peerHandlers.connection({ on: (name, fn) => { handlers[name] = fn; } });
+    handlers.data({ type: 'mouse', action: 'down', button: 'left', buttons: 1, x: 100, y: 200 });
+    handlers.data({ type: 'mouse', action: 'move', button: 'left', buttons: 1, x: 120, y: 210 });
+    h.messages.length = 0;
+    handlers.close();
+    expect(h.messages[0]).toEqual({ action: 'inputEvent', event: {
+      type: 'mouse', action: 'up', button: 'left', buttons: 0, x: 120, y: 210, clickCount: 0, modifiers: 0
+    } });
+    expect(h.messages[1]).toEqual({ action: 'viewerDisconnected' });
+  });
+
+  it('does not synthesize another up after a normal release', () => {
+    const h = loadOffscreen();
+    send(h.runtimeListener, { action: 'offscreen:startHostScreencast', width: 800, height: 600 });
+    const handlers = {};
+    h.peerHandlers.connection({ on: (name, fn) => { handlers[name] = fn; } });
+    handlers.data({ type: 'mouse', action: 'down', button: 'left', buttons: 1, x: 1, y: 2 });
+    handlers.data({ type: 'mouse', action: 'up', button: 'left', buttons: 0, x: 1, y: 2 });
+    h.messages.length = 0;
+    handlers.close();
+    expect(h.messages).toEqual([{ action: 'viewerDisconnected' }]);
   });
 });

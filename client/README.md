@@ -32,3 +32,9 @@ https://lobsterl.ink/#host=<host-peer-id>
 
 The page connects to the LobsterLink host over WebRTC via PeerJS and renders the shared
 tab with remote input forwarded back.
+
+## Touch controls
+
+Use one finger to tap, press and hold, or drag. Use two fingers to scroll.
+Lift all fingers before starting another pointer gesture. Interrupted holds are
+released without a click when the viewer loses focus or the gesture is canceled.

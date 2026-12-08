@@ -354,3 +354,86 @@ describe('viewer runtime layout handling', () => {
     expect(peer.dataConn.sent.filter((msg) => msg.type === 'setViewport')).toHaveLength(1);
   });
 });
+
+describe('mobile held touch input', () => {
+  function setup() {
+    const harness = createViewerHarness({ hash: '#host=host-peer' });
+    const peer = harness.peers[0];
+    peer.emit('open');
+    peer.dataConn.emit('open');
+    const video = harness.elements['remote-video'];
+    video.videoWidth = 800;
+    video.videoHeight = 600;
+    video.dispatchEvent('loadedmetadata');
+    harness.context.handleHostMessage({ type: 'viewport', width: 800, height: 600 });
+    peer.dataConn.sent.length = 0;
+    const touch = (identifier, clientX = 100, clientY = 100) => ({ identifier, clientX, clientY });
+    const fire = (type, touches, changedTouches = []) => video.dispatchEvent({
+      type, touches, changedTouches, cancelable: true, preventDefault() {}
+    });
+    const mouse = () => peer.dataConn.sent.filter(msg => msg.type === 'mouse');
+    return { ...harness, peer, video, touch, fire, mouse };
+  }
+
+  it('sends down immediately, then held movement and one up on release', () => {
+    const h = setup();
+    h.fire('touchstart', [h.touch(1)]);
+    expect(h.mouse()).toEqual([expect.objectContaining({ action: 'down', buttons: 1, x: 100, y: 100 })]);
+    h.fire('touchmove', [h.touch(1, 140, 120)]);
+    expect(h.mouse().at(-1)).toMatchObject({ action: 'move', buttons: 1, x: 140, y: 120 });
+    h.fire('touchend', [], [h.touch(1, 140, 120)]);
+    expect(h.mouse().map(e => e.action)).toEqual(['down', 'move', 'up']);
+    expect(h.mouse().at(-1)).toMatchObject({ buttons: 0 });
+  });
+
+  it('keeps a tap to one down/up pair', () => {
+    const h = setup();
+    h.fire('touchstart', [h.touch(1)]);
+    h.fire('touchend', [], [h.touch(1)]);
+    expect(h.mouse().map(e => e.action)).toEqual(['down', 'up']);
+    expect(h.mouse().at(-1).clickCount).toBe(1);
+  });
+
+  it.each(['touchcancel', 'blur', 'pagehide', 'hidden', 'cleanup'])('releases without a click on %s', (reason) => {
+    const h = setup();
+    h.fire('touchstart', [h.touch(1)]);
+    if (reason === 'touchcancel') h.fire(reason, [], [h.touch(1)]);
+    else if (reason === 'cleanup') h.context.cleanup();
+    else if (reason === 'hidden') {
+      h.context.document.hidden = true;
+      h.context.document.dispatchEvent('visibilitychange');
+    } else h.context.window.dispatchEvent(reason);
+    expect(h.mouse().map(e => e.action)).toEqual(['down', 'up']);
+    expect(h.mouse().at(-1)).toMatchObject({ buttons: 0, clickCount: 0 });
+    h.fire('touchend', [], [h.touch(1)]);
+    expect(h.mouse()).toHaveLength(2);
+  });
+
+  it('releases on a second finger and uses two-finger motion for scroll only', () => {
+    const h = setup();
+    h.fire('touchstart', [h.touch(1)]);
+    h.fire('touchstart', [h.touch(1), h.touch(2, 200, 100)]);
+    expect(h.mouse().at(-1)).toMatchObject({ action: 'up', clickCount: 0 });
+    h.fire('touchmove', [h.touch(1, 100, 130), h.touch(2, 200, 130)]);
+    expect(h.mouse().at(-1)).toMatchObject({ action: 'wheel', deltaY: -30 });
+    h.fire('touchend', [h.touch(1, 100, 130)], [h.touch(2, 200, 130)]);
+    h.fire('touchmove', [h.touch(1, 100, 150)]);
+    expect(h.mouse().map(e => e.action)).toEqual(['down', 'up', 'wheel']);
+  });
+
+  it('supports a two-finger gesture that starts simultaneously', () => {
+    const h = setup();
+    h.fire('touchstart', [h.touch(1), h.touch(2, 200, 100)]);
+    h.fire('touchmove', [h.touch(1, 100, 120), h.touch(2, 200, 120)]);
+    expect(h.mouse()).toEqual([expect.objectContaining({ action: 'wheel', deltaY: -20 })]);
+  });
+
+  it('does not release the active pointer when an unrelated finger ends', () => {
+    const h = setup();
+    h.fire('touchstart', [h.touch(1)]);
+    h.fire('touchend', [h.touch(1)], [h.touch(2)]);
+    expect(h.mouse().map(e => e.action)).toEqual(['down']);
+    h.fire('touchend', [], [h.touch(1)]);
+    expect(h.mouse().map(e => e.action)).toEqual(['down', 'up']);
+  });
+});
