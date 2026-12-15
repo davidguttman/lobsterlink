@@ -1,3 +1,5 @@
+**For the opt-in v2 controller and hosted viewer see [Pilot](PILOT.md).** The instructions below describe the disposable demos only.
+
 # Xpra browser handoff experiment
 
 This is a Linux experiment, separate from the released extension. It starts
@@ -48,13 +50,11 @@ session instead of silently dropping bytes. The static viewer operator
 must be trusted: its JavaScript can read the link. Signaling and ICE
 services can see connection metadata, not the Xpra stream.
 
-**Network limits:** default signaling and ICE settings come from the
-bundled PeerJS. Direct connections require a working ICE path. The two
-bundled TURN names returned no A records in testing; don't count on
-automatic fallback. A forced relay test using a temporary local coturn
-worked, but a live TURN service with short-lived credentials is needed
-for restrictive networks. No internet latency, mobile keyboard, real
-login, CAPTCHA or OpenClaw pause/resume guarantees.
+**Network limits:** WebRTC uses direct ICE by default. See [TURN setup](TURN.md)
+for optional coturn REST grants on both peers. A local forced relay test is not
+proof of public connectivity. Use the [Ubuntu pilot](PILOT.md) for persistent
+profiles and pause/resume; the demos here are ephemeral. No real login,
+CAPTCHA, cross-network latency or mobile keyboard guarantees.
 
 ## Local WebSocket mode (no WebRTC)
 

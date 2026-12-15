@@ -5,14 +5,22 @@ umask 077
 here=$(cd "$(dirname "$0")" && pwd)
 html=$(realpath -e "${XPRA_HTML:-/usr/share/xpra/www}") || { echo "Set XPRA_HTML to the xpra-html5 directory" >&2; exit 1; }
 port=${PORT:-14500}
-[[ $port =~ ^[0-9]{1,5}$ && $port -gt 1023 && $port -lt 65536 ]] || exit 2
+chrome=${LL_CHROME:-/usr/bin/chromium}
+valid_port() { [[ $1 =~ ^[1-9][0-9]{3,4}$ && $1 -gt 1023 && $1 -lt 65536 ]]; }
+valid_port "$port" || exit 2
+[[ $chrome == /* && -x $chrome ]] || { echo "Expected an absolute LL_CHROME executable" >&2; exit 2; }
 [[ -f "$html/index.html" ]] || { echo 'Set XPRA_HTML to the xpra-html5 directory' >&2; exit 1; }
-for bin in xpra Xvfb xauth openssl chromium; do
+for bin in xpra Xvfb xauth openssl; do
     command -v "$bin" >/dev/null || { echo "Missing $bin" >&2; exit 1; }
 done
 root=$(mktemp -d /tmp/lobsterlink.XXXXXXXX)
 pid=
+watcher=
 cleanup() {
+    if [[ -n $watcher ]]; then
+        kill "$watcher" 2>/dev/null || :
+        wait "$watcher" || :
+    fi
     if [[ -n $pid ]]; then
         kill -TERM "$pid" 2>/dev/null || :
         wait "$pid" || :
@@ -24,8 +32,40 @@ trap 'exit 0' INT TERM HUP
 mkdir "$root"/{home,run,sockets}
 openssl rand -hex 32 | tr -d '\n' > "$root/pass"
 export HOME="$root/home" XDG_RUNTIME_DIR="$root/run" XAUTHORITY="$root/home/.Xauthority"
-cp "$here"/{demo,verify}.html "$root/"
+args=(--ozone-platform=x11 --no-first-run --no-default-browser-check --disable-sync --start-maximized)
+if [[ -n ${LL_PROFILE:-} ]]; then
+    cdp=${LL_CDP_PORT:-19223}
+    [[ $LL_PROFILE == /* && $cdp != "$port" ]] && valid_port "$cdp" || exit 2
+    mkdir -p -- "$LL_PROFILE"
+    command -v curl >/dev/null
+    if (: >/dev/tcp/127.0.0.1/"$cdp") 2>/dev/null; then
+        echo 'CDP port in use' >&2
+        exit 1
+    fi
+    idle=0
+    args+=("--user-data-dir=$LL_PROFILE" --remote-debugging-address=127.0.0.1 "--remote-debugging-port=$cdp" about:blank)
+else
+    idle=300
+    cp "$here"/{demo,verify}.html "$root/"
+    args+=("file://$root/demo.html")
+fi
 cd "$root"
+# Give Xpra one predictable child name; never interpolate arbitrary paths into
+# its command parser. exec lets Xpra supervise the browser directly.
+{
+    printf '#!/bin/bash\nexec %q' "$chrome"
+    printf ' %q' "${args[@]}"
+    printf '\n'
+} > chromium
+chmod 700 chromium
+if [[ ${LL_STOP_ON_EOF:-} == 1 ]]; then
+    # The sudo launcher owns a pipe from the controller. Do not leave the
+    # private browser running if the controller dies without sending a signal.
+    exec 3<&0
+    cat <&3 >/dev/null &
+    watcher=$!
+    exec 3<&-
+fi
 env -i PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XAUTHORITY="$XAUTHORITY" \
     LANG=C.UTF-8 PYTHONPATH="${PYTHONPATH:-}" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" \
     XPRA_RESOURCES_DIR="${XPRA_RESOURCES_DIR:-/usr/share/xpra}" XPRA_AUTO_ABSTRACT_SOCKET=0 \
@@ -36,15 +76,22 @@ env -i PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XAUTHORITY="
     --http-scripts=off --mdns=no --dbus=no --audio=no --pulseaudio=no --webcam=no \
     --start-new-commands=no --control=no --shell=no --file-transfer=no --printing=no \
     --clipboard=no --open-files=no --open-url=no --notifications=no --sharing=no --lock=yes \
-    --server-idle-timeout=300 --idle-timeout=900 --exit-with-children=yes --terminate-children=yes \
-    --start-child="chromium --ozone-platform=x11 --no-first-run --no-default-browser-check --disable-sync --start-maximized file://$root/demo.html" >&2 &
+    --server-idle-timeout="$idle" --idle-timeout=900 --exit-with-children=yes --terminate-children=yes \
+    --start-child="$root/chromium" >&2 &
 pid=$!
 for ((i=0; i<300; i++)); do
-    if compgen -G "$root/run/*/chromium.pid" >/dev/null; then break; fi
+    if [[ -n $watcher ]] && ! kill -0 "$watcher" 2>/dev/null; then exit 0; fi
+    if compgen -G "$root/run/*/chromium.pid" >/dev/null; then
+        if [[ -z ${LL_PROFILE:-} ]] || curl -qfs --max-time 1 --noproxy '*' "http://127.0.0.1:$cdp/json/version" >/dev/null; then break; fi
+    fi
     kill -0 "$pid" 2>/dev/null || { echo "Xpra failed to start" >&2; exit 1; }
     sleep 0.1
 done
 (( i < 300 )) || { echo "Browser startup timed out" >&2; exit 1; }
 printf 'Viewer: http://127.0.0.1:%s/\nPassword: %s\n' "$port" "$(<"$root/pass")"
-wait "$pid"
-pid=
+if [[ -n $watcher ]]; then
+    wait -n "$pid" "$watcher"
+else
+    wait "$pid"
+    pid=
+fi

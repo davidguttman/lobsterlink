@@ -1,0 +1,17 @@
+#!/bin/bash -p
+# Installed as start-browser. No caller-supplied paths, arguments or settings.
+set -eu
+cd /
+export PATH=/usr/bin:/bin
+[[ $# == 0 && $(id -un) == lobsterlink-browser ]] || exit 2
+base=/usr/local/lib/lobsterlink
+agent=$(<"$base/agent")
+entry=$(getent passwd "$agent")
+IFS=: read -r _ _ uid _ _ home _ <<< "$entry"
+[[ $uid != 0 && $home == /* && ! -x $home && ! -r $home ]] || {
+    echo 'Refusing access to agent home' >&2
+    exit 1
+}
+exec env -i PATH="$PATH" LANG=C.UTF-8 HOME=/var/lib/lobsterlink-browser \
+    LL_PROFILE=/var/lib/lobsterlink-browser/profile LL_CHROME=/usr/bin/google-chrome-stable \
+    LL_CDP_PORT=19223 LL_STOP_ON_EOF=1 XPRA_HTML="$base/xpra-html5-20/html5" "$base/xpra/host"

@@ -95,3 +95,7 @@ The `client/` directory is the standalone static viewer entrypoint that powers `
 ## Experimental browser handoff
 
 See the [local Xpra prototype](xpra/README.md) for a Linux-only, whole-browser experiment separate from the extension.
+
+**Existing installs:** the extension, tab-sharing skill, default viewer and
+`#host=` links stay on v1. The [opt-in v2 pilot](xpra/PILOT.md) has its own
+launcher, profile, skill and viewer. Do not upgrade a v1 profile in place.

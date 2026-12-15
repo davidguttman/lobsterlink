@@ -1,0 +1,34 @@
+#!/bin/bash
+# Roll back pilot-specific changes, including a partial install.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+base=/usr/local/lib/lobsterlink
+user=lobsterlink-browser
+cli=/usr/local/bin/lobsterlink-v2
+[[ $# == 1 && $1 == --purge-profile && $EUID == 0 && -f $base/agent ]] || {
+    echo 'Expected pilot installation and sudo ./xpra/uninstall-ubuntu --purge-profile' >&2
+    exit 1
+}
+if id "$user" >/dev/null 2>&1; then
+    [[ $(id -u "$user") == "$(<"$base/browser-uid")" ]] || exit 1
+    if pgrep -u "$user" >/dev/null; then
+        echo 'Stop the session with lobsterlink-v2 stop as the agent first' >&2
+        exit 1
+    fi
+fi
+rm -f /etc/sudoers.d/lobsterlink-browser
+if [[ $(readlink "$cli") == "$base/xpra/control.cjs" ]]; then rm "$cli"; fi
+if id "$user" >/dev/null 2>&1; then
+    userdel "$user"
+    rm -rf -- /var/lib/lobsterlink-browser
+fi
+packages=()
+for pkg in xpra-server xpra-codecs xpra-common xpra-x11 google-chrome-stable; do
+    if dpkg-query -W "$pkg" >/dev/null 2>&1; then packages+=("$pkg"); fi
+done
+if (( ${#packages[@]} )); then apt-get purge "${packages[@]}"; fi
+systemctl unmask xpra-server.socket xpra-server.service
+rm -f /etc/apt/keyrings/lobsterlink-{xpra,chrome}.gpg /etc/apt/sources.list.d/lobsterlink.list \
+    /etc/apt/preferences.d/lobsterlink /etc/default/google-chrome
+rm -rf -- "$base"
+apt-get update
