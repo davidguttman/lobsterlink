@@ -1251,10 +1251,11 @@
 			"names": [
 				"clone",
 				"setns",
-				"unshare"
+				"unshare",
+				"chroot"
 			],
 			"action": "SCMP_ACT_ALLOW",
-			"comment": "LobsterLink modification for Chromium user namespaces. Based on github.com/moby/profiles seccomp/default.json at 8c7b0d245fcc96dcb12ded02e1c2a976933cda90; see LICENSE.moby."
+			"comment": "LobsterLink modification for Chromium user namespaces; chroot still requires kernel authorization within the namespace. Based on github.com/moby/profiles seccomp/default.json at 8c7b0d245fcc96dcb12ded02e1c2a976933cda90; see LICENSE.moby."
 		}
 	]
 }
