@@ -4,6 +4,7 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { createInterface } = require('node:readline');
 const path = require('node:path');
+const { loadTurn } = require('./turn.cjs');
 
 async function withHost(run) {
   const host = spawn(path.join(__dirname, 'host'), [], { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -36,6 +37,8 @@ async function withHost(run) {
 }
 
 async function relay({ browser, url, password }, setup) {
+  // An explicit setup supplies its own ICE settings (e.g. offline smoke tests).
+  const turn = setup ? undefined : loadTurn();
   const page = await browser.newPage();
   // Chromium treats a synthetic navigation as public. Scope the loopback grant to this context and origin.
   await page.context().grantPermissions(['local-network-access'], { origin: url });
@@ -53,10 +56,10 @@ async function relay({ browser, url, password }, setup) {
   page.on('crash', () => finish('Relay crashed'));
   await page.exposeFunction('onInvite', invite);
   await page.exposeFunction('onEnd', finish);
-  await page.evaluate(({ password, peerOptions }) => {
+  await page.evaluate(({ password, peerOptions, turn }) => {
     let socket;
     window.revoke = LL.host({
-      peerOptions,
+      peerOptions, turn,
       onInvite: window.onInvite,
       onOpen(stream) {
         socket = new WebSocket('ws://' + location.host + '/', 'binary');
@@ -77,10 +80,13 @@ async function relay({ browser, url, password }, setup) {
         window.onEnd(reason);
       },
     });
-  }, { password, peerOptions });
+  }, { password, peerOptions, turn: turn?.host });
   const fragment = await Promise.race([invited, ended.then(() => null)]);
   if (!fragment) throw Error('Could not create a WebRTC invitation');
-  return { fragment, ended };
+  // WebRTC needs ICE credentials before the authenticated channel exists.
+  // Deliver the viewer grant only in the already-private invitation fragment.
+  const suffix = turn ? '&turn=' + Buffer.from(JSON.stringify(turn.viewer)).toString('base64url') : '';
+  return { fragment: fragment + suffix, ended };
 }
 
 async function main() {
@@ -98,6 +104,6 @@ async function main() {
 
 module.exports = { withHost, relay };
 if (require.main === module) main().catch(() => {
-  console.error('Relay stopped. Check VIEWER_URL, Xpra and signaling connectivity.');
+  console.error('Relay stopped. Check VIEWER_URL, Xpra, turn.json and signaling connectivity.');
   process.exitCode = 1;
 });

@@ -1,4 +1,4 @@
-// Loaded before Xpra, which includes window.location.href in its hello.
+// Scrub the invitation (including any short-lived TURN grant) before Xpra reads location.href.
 const LobsterViewer = (() => {
   let fragment = location.hash;
   history.replaceState(null, '', location.pathname);

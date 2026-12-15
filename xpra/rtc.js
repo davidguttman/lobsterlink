@@ -7,6 +7,35 @@
   const HIGH = 512 * 1024;
   const LABEL = 'lobsterlink-xpra-v1';
 
+  // Only DNS names / IPv4 and explicit ports. No embedded userinfo,
+  // paths, arbitrary query strings, or insecure TLS transport combinations.
+  function validUrls(urls) {
+    return Array.isArray(urls) && urls.length > 0 && urls.length <= 4 && urls.every(url => {
+      if (typeof url !== 'string' || url.length > 256) return false;
+      const m = /^(turns?):([a-zA-Z0-9.-]+):([1-9]\d{0,4})(?:\?transport=(tcp|udp))?$/.exec(url);
+      return m && Number(m[3]) <= 65535 && !(m[1] === 'turns' && m[4] === 'udp') &&
+        m[2].split('.').every(part => /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(part));
+    });
+  }
+  // Shared with the Node-side config reader without adding a viewer asset.
+  if (typeof module !== 'undefined' && module.exports) module.exports = { validUrls };
+
+  function iceConfig(grant) {
+    // Replace PeerJS's built-in shared TURN accounts; retain direct STUN.
+    const iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+    if (!grant) return { iceServers };
+    const { urls, username, credential, relayOnly } = grant;
+    if (!validUrls(urls) || typeof relayOnly !== 'boolean' ||
+        typeof username !== 'string' || !/^\d{10}:[a-f0-9]{32}$/.test(username) ||
+        Number(username.slice(0, 10)) <= Date.now() / 1000 ||
+        typeof credential !== 'string' || !/^[A-Za-z0-9+/]{27}=$/.test(credential)) {
+      throw Error('Invalid TURN grant');
+    }
+    if (relayOnly) iceServers.length = 0;
+    iceServers.push({ urls, username, credential });
+    return { iceServers, iceTransportPolicy: relayOnly ? 'relay' : 'all' };
+  }
+
   function fingerprint({ sdp }) {
     const lines = sdp.split(/\r?\n/).filter(line => line.startsWith('a=fingerprint:'));
     if (lines.length !== 1 || !/^a=fingerprint:sha-256 (?:[\da-f]{2}:){31}[\da-f]{2}$/i.test(lines[0])) {
@@ -62,20 +91,29 @@
     };
   }
 
-  function start(hosting, { fragment, onInvite, onOpen, onEnd, peerOptions }) {
-    let id, secret;
+  function start(hosting, { fragment, onInvite, onOpen, onEnd, peerOptions, turn }) {
+    let id, secret, config;
     if (hosting) {
+      config = iceConfig(turn);
       secret = Array.from(crypto.getRandomValues(new Uint8Array(32)),
         n => n.toString(16).padStart(2, '0')).join('');
     } else {
-      const match = /^#xpra=([\w-]{1,128})&key=([0-9a-f]{64})$/.exec(fragment);
+      const match = /^#xpra=([\w-]{1,128})&key=([0-9a-f]{64})(?:&turn=([A-Za-z0-9_-]{1,2048}))?$/.exec(fragment);
       if (!match) {
         onEnd('Invalid invitation');
         return () => {};
       }
       [, id, secret] = match;
+      try {
+        const grant = match[3] && JSON.parse(atob(match[3].replace(/-/g, '+').replace(/_/g, '/')));
+        if (match[3] && !grant) throw Error();
+        config = iceConfig(grant);
+      } catch {
+        onEnd('Invalid invitation');
+        return () => {};
+      }
     }
-    const peer = new Peer(peerOptions);
+    const peer = new Peer({ secure: true, config, ...peerOptions });
     let current, ended = false, active = false;
     const expires = Date.now() + TTL;
     const timeout = setTimeout(() => end(hosting ? 'Invitation expired' : 'Connection timed out'),
@@ -151,7 +189,8 @@
       if (ended) return;
       if (hosting) {
         id = ownId;
-        onInvite(`#xpra=${encodeURIComponent(id)}&key=${secret}`);
+        if (!/^[\w-]{1,128}$/.test(id)) return end('Invalid signaling ID');
+        onInvite(`#xpra=${id}&key=${secret}`);
       } else {
         const conn = peer.connect(id, { serialization: 'raw', reliable: true, label: LABEL });
         if (conn) attach(conn);
