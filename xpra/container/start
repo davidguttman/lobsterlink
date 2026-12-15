@@ -10,4 +10,17 @@ if ! /usr/bin/unshare --user true; then
     echo 'Chrome needs unprivileged user namespaces. Check host policy and the Compose seccomp profile.' >&2
     exit 1
 fi
+# A recreated container has a new hostname. Chrome cannot distinguish its
+# old singleton links from a live browser on another host. Hold the dedicated
+# volume lock across exec and until the controller has stopped the browser.
+exec 9</data
+if ! flock -n 9; then
+    echo "Cannot lock profile volume; another session may be running" >&2
+    exit 1
+fi
+[ ! -L /data/profile ] || exit 1
+for name in SingletonLock SingletonSocket SingletonCookie; do
+    path=/data/profile/$name
+    if [ -L "$path" ]; then rm -- "$path"; fi
+done
 exec /usr/bin/python3 -I -B -u /app/xpra/control.py /tmp/lobsterlink-1000 /usr/local/bin/node --container

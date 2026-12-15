@@ -46,7 +46,7 @@ cleanup() {
         # Never dump container configs, credentials, CDP URLs or the profile.
         dc logs --no-color --tail 50 2>&1 | redact || :
     fi
-    dc down -v
+    dc down -v --rmi local
 }
 trap cleanup EXIT
 dc up --build --wait --wait-timeout 120 || { diagnose; exit 1; }
@@ -102,12 +102,31 @@ if endpoint >/dev/null 2>&1; then echo 'Debugger still reachable' >&2; exit 1; f
 echo 'Checking profile retention across recreation, then removal'
 volume=$(docker inspect "$(dc ps -q browser)" |
     jq -er '.[0].Mounts[] | select(.Destination == "/data" and .Type == "volume") | .Name')
+# A competing shared lock must fail if the owner holds an exclusive lock.
+browser python3 - <<'PY'
+import fcntl, os, sys
+fd = os.open('/data', os.O_RDONLY | os.O_DIRECTORY)
+try:
+    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+except BlockingIOError:
+    pass
+else:
+    sys.exit('Missing exclusive profile volume lock')
+PY
 browser touch /data/profile/ci-marker
 dc down
+# Start only the network namespace required by the one-off profile check.
+dc up --wait --wait-timeout 60 network
+dc run -T --rm --no-deps --entrypoint /bin/sh browser -c '
+    if [ -L /data/profile/SingletonLock ]; then
+        echo "Stale singleton after down: yes"
+    else
+        echo "Stale singleton after down: no"
+    fi'
 dc up --wait --wait-timeout 120
 browser test -f /data/profile/ci-marker
 endpoint >/dev/null
-dc down -v
+dc down -v --rmi local
 trap - EXIT
 remaining=$(docker volume ls -q)
 if grep -Fxq "$volume" <<< "$remaining"; then echo 'Profile volume remains' >&2; exit 1; fi
