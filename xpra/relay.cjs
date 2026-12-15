@@ -4,7 +4,7 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { createInterface } = require('node:readline');
 const path = require('node:path');
-const { loadTurn } = require('./turn.cjs');
+const { resolveTurn } = require('./turn.cjs');
 
 async function withHost(run) {
   const host = spawn(path.join(__dirname, 'host'), [], { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -36,9 +36,9 @@ async function withHost(run) {
   }
 }
 
-async function relay({ browser, url, password }, setup) {
+async function relay({ browser, url, password, rambly = false }, setup) {
   // An explicit setup supplies its own ICE settings (e.g. offline smoke tests).
-  const turn = setup ? undefined : loadTurn();
+  const turn = setup ? undefined : await resolveTurn({ rambly });
   const page = await browser.newPage();
   // Chromium treats a synthetic navigation as public. Scope the loopback grant to this context and origin.
   await page.context().grantPermissions(['local-network-access'], { origin: url });

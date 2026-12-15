@@ -1,13 +1,19 @@
-# Optional TURN for Xpra handoffs
+# TURN for Xpra handoffs
 
-No configuration: both peers use direct ICE (host candidates and Google's
-STUN service), not PeerJS's bundled shared TURN accounts. For restrictive
-networks, provision a TURN service supporting **coturn REST authentication**.
-No service or credentials are supplied. This is independent of the PeerServer
-and the static viewer. Rebuild the viewer with the matching `xpra/build-viewer`
-before enabling TURN; older viewers reject the additional fragment field.
+The v2 controller defaults to Rambly. It fetches one hour-long grant from
+https://api.rambly.app/turn-credentials per invitation and offers both sides
+UDP and TCP on turn.spa.sh:3478 alongside direct ICE. No signing key or DNS
+setup on the VPS. If the endpoint fails, automatic mode tries direct only.
+Standalone demos default to direct; explicit configuration overrides either.
 
-## Provision
+Use the same protected turn.json location and permissions described below.
+Set `{"provider":"direct"}` to disable TURN, or `{"provider":"rambly"}` for
+explicit automatic mode. Adding `"relayOnly":true` to the Rambly object
+forces both peers through TURN and fails closed. A one-sided forced relay
+passed a browser handoff; forcing both through this same relay timed out in
+testing. Keep automatic mode for the pilot. No TLS/443 fallback is advertised.
+
+## Optional self-managed coturn
 
 1. Configure a dedicated coturn realm with `use-auth-secret` and
    `static-auth-secret` set to a cryptographically random value (e.g. 32
@@ -49,7 +55,7 @@ before enabling TURN; older viewers reject the additional fragment field.
    if a direct route wins. True requires TURN on both peers.
 
 Each new `relay({ browser, url, password })` reads this file automatically.
-Remove it to return to direct ICE. Invalid configuration blocks new invites;
+Remove it to restore defaults. Invalid configuration blocks new invites;
 an explicit test setup callback bypasses the file. To check parsing without
 printing credentials, run from the project root:
 
@@ -59,7 +65,7 @@ node -e "console.log(require('./xpra/turn.cjs').loadTurn() ? 'configured' : 'dir
 
 ## Trust and lifetime
 
-Node mints independent usernames (`expiry:random`) and passwords
+For self-managed coturn, Node mints independent usernames (`expiry:random`) and passwords
 (base64 HMAC-SHA1 over the username) for each side. Only the viewer's
 temporary grant rides in the private URL fragment, base64url encoded, **not
 encrypted**. The viewer removes the fragment before loading Xpra. ICE needs
@@ -74,7 +80,7 @@ proofs still gate Xpra access. The trusted viewer site can read the link.
 TURN sees network metadata and encrypted traffic, not plaintext Xpra.
 
 The invitation still expires after five minutes unused. The independent
-TURN credentials expire **30 minutes from creation**, not on disconnect.
+TURN credentials expire after 30 minutes (self-managed) or one hour (Rambly), not on disconnect.
 They are reusable until expiry by anyone who obtains them. There is no
 mid-session credential renewal; long handoffs can lose relay connectivity.
 Rotate a compromised signing secret on coturn and the controller.
@@ -82,7 +88,7 @@ Rotate a compromised signing secret on coturn and the controller.
 ## Verify
 
 - Run `npm run test:run -- test/xpra-rtc.test.js test/xpra-turn.test.js`.
-- For a real network check use a disposable config with `"relayOnly": true`
+- For a real network check use a disposable self-managed config with `"relayOnly": true`
   and a reachable test TURN service. With Playwright available as in
   [the Xpra instructions](README.md), run
   `NODE_PATH="$deps/node_modules" node test/xpra-turn-smoke.cjs`.

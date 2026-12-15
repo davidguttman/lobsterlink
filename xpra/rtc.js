@@ -17,18 +17,31 @@
         m[2].split('.').every(part => /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(part));
     });
   }
+  // Rambly usernames are valid only for this exact pair of TURN transports.
+  function validRambly({ urls, username, credential }) {
+    const expiry = typeof username === 'string' && /^\d{10}:rambly$/.test(username) &&
+      Number(username.slice(0, 10));
+    const now = Date.now() / 1000;
+    return expiry > now && expiry <= now + 3600 + 60 &&
+      Array.isArray(urls) && urls.length === 2 &&
+      urls.includes('turn:turn.spa.sh:3478?transport=udp') &&
+      urls.includes('turn:turn.spa.sh:3478?transport=tcp') &&
+      // Canonical base64 for a 20-byte HMAC-SHA1 digest.
+      typeof credential === 'string' && /^[A-Za-z0-9+/]{26}[AEIMQUYcgkosw048]=$/.test(credential);
+  }
   // Shared with the Node-side config reader without adding a viewer asset.
-  if (typeof module !== 'undefined' && module.exports) module.exports = { validUrls };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { validUrls, validRambly };
 
   function iceConfig(grant) {
     // Replace PeerJS's built-in shared TURN accounts; retain direct STUN.
     const iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
     if (!grant) return { iceServers };
     const { urls, username, credential, relayOnly } = grant;
-    if (!validUrls(urls) || typeof relayOnly !== 'boolean' ||
-        typeof username !== 'string' || !/^\d{10}:[a-f0-9]{32}$/.test(username) ||
-        Number(username.slice(0, 10)) <= Date.now() / 1000 ||
-        typeof credential !== 'string' || !/^[A-Za-z0-9+/]{27}=$/.test(credential)) {
+    const local = validUrls(urls) &&
+      typeof username === 'string' && /^\d{10}:[a-f0-9]{32}$/.test(username) &&
+      Number(username.slice(0, 10)) > Date.now() / 1000 &&
+      typeof credential === 'string' && /^[A-Za-z0-9+/]{27}=$/.test(credential);
+    if (typeof relayOnly !== 'boolean' || (!local && !validRambly(grant))) {
       throw Error('Invalid TURN grant');
     }
     if (relayOnly) iceServers.length = 0;

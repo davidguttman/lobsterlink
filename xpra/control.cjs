@@ -24,7 +24,7 @@ async function worker() {
     executablePath: process.env.LL_CHROME || '/usr/bin/google-chrome-stable',
   });
   try {
-    const invite = await Promise.race([relay({ browser, ...host }), revoked]);
+    const invite = await Promise.race([relay({ browser, ...host, rambly: true }), revoked]);
     if (invite) {
       viewer.hash = invite.fragment;
       process.stdout.write(viewer.href + '\n');

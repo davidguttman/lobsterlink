@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadTurn } from '../xpra/turn.cjs';
+import { loadTurn, resolveTurn } from '../xpra/turn.cjs';
 import '../xpra/rtc.js';
 
 const secret = 'a'.repeat(64);
@@ -98,4 +98,89 @@ it('rejects broken or expired grants before any signaling', () => {
     expect(onEnd).toHaveBeenCalledWith('Invalid invitation');
   }
   expect(options).toHaveLength(0);
+});
+
+function ramblyGrant(expiresAt = Math.floor(Date.now() / 1000) + 3600) {
+  return {
+    urls: ['turn:turn.spa.sh:3478?transport=udp', 'turn:turn.spa.sh:3478?transport=tcp'],
+    expiresAt, ttl: 3600, username: expiresAt + ':rambly',
+    credential: Buffer.alloc(20, 255).toString('base64'),
+  };
+}
+
+it('keeps non-controller defaults direct and honors explicit configuration over Rambly', async () => {
+  vi.stubGlobal('fetch', vi.fn());
+  await expect(resolveTurn({ file })).resolves.toBeUndefined();
+  write({ provider: 'direct' });
+  await expect(resolveTurn({ file, rambly: true })).resolves.toBeUndefined();
+  write({ urls, secret });
+  expect((await resolveTurn({ file, rambly: true })).host.urls).toEqual(urls);
+  for (const config of [{ provider: 'direct', relayOnly: true }, { provider: 'unknown' },
+    { provider: 'rambly', urls }, { provider: 'rambly', relayOnly: 'true' }, { provider: 'rambly', secret }]) {
+    write(config);
+    await expect(resolveTurn({ file, rambly: true })).rejects.toThrow(/Invalid TURN/);
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('uses one fresh Rambly grant for both peers (relayOnly=%s)', async relayOnly => {
+  if (relayOnly) write({ provider: 'rambly', relayOnly });
+  const response = ramblyGrant();
+  const { urls, username, credential } = response;
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...response, extra: secret })));
+  const turn = await resolveTurn({ file, rambly: !relayOnly });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledWith('https://api.rambly.app/turn-credentials', expect.objectContaining({
+    method: 'GET', redirect: 'error', signal: expect.any(AbortSignal),
+  }));
+  const grant = { urls, username, credential, relayOnly };
+  expect(turn).toEqual({ host: grant, viewer: grant });
+  const onEnd = vi.fn();
+  LL.host({ onEnd, turn: turn.host })();
+  LL.join({ onEnd, fragment: encode(turn.viewer) })();
+  expect(options).toHaveLength(2);
+  for (const { config } of options) {
+    expect(config.iceTransportPolicy).toBe(relayOnly ? 'relay' : 'all');
+    expect(config.iceServers).toHaveLength(relayOnly ? 1 : 2);
+    expect(config.iceServers.at(-1)).toEqual({ urls, username, credential });
+  }
+});
+
+it('falls back to direct on request failures unless relay-only, without exposing error details', async () => {
+  const request = vi.fn();
+  vi.stubGlobal('fetch', request);
+  for (const failure of [async () => { throw Error(secret); },
+    async () => new Response(secret, { status: 503 }), async () => new Response(secret),
+    async () => new Response(' '.repeat(4096) + JSON.stringify(ramblyGrant()))]) {
+    request.mockImplementation(failure);
+    write({ provider: 'rambly' });
+    await expect(resolveTurn({ file })).resolves.toBeUndefined();
+    write({ provider: 'rambly', relayOnly: true });
+    await expect(resolveTurn({ file })).rejects.toThrow(/^Rambly TURN unavailable$/);
+  }
+});
+
+it('rejects invalid Rambly servers, usernames, lifetimes and credentials before signaling', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const good = ramblyGrant();
+  const request = vi.fn();
+  vi.stubGlobal('fetch', request);
+  for (const bad of [
+    { urls }, { urls: [good.urls[0]] }, { urls: [...good.urls, urls[0]] },
+    { urls: [good.urls[0], good.urls[0]] }, { username: good.expiresAt + ':other' },
+    { credential: 'A'.repeat(26) + 'B=' }, { credential: 'bad' }, ramblyGrant(now - 1), ramblyGrant(now + 7200),
+  ]) {
+    const grant = { ...good, ...bad };
+    request.mockImplementation(async () => Response.json(grant));
+    await expect(resolveTurn({ file, rambly: true })).resolves.toBeUndefined();
+    const onEnd = vi.fn();
+    LL.join({ fragment: encode({ ...grant, relayOnly: false }), onEnd })();
+    expect(onEnd).toHaveBeenCalledWith('Invalid invitation');
+  }
+  expect(options).toHaveLength(0);
+  for (const bad of [{ ttl: 7200 }, { expiresAt: good.expiresAt - 1 },
+    { expiresAt: String(good.expiresAt) }, ramblyGrant(now + 100)]) {
+    request.mockImplementation(async () => Response.json({ ...good, ...bad }));
+    await expect(resolveTurn({ file, rambly: true })).resolves.toBeUndefined();
+  }
 });
