@@ -24,7 +24,10 @@ def discovery():
     try:
         conn.request('GET', '/json/version', headers={'Host': f'{IP}:{GATE}'})
         url = json.loads(conn.getresponse().read(65536))['webSocketDebuggerUrl']
-        return url.startswith(f'ws://{IP}:{GATE}/devtools/browser/')
+        prefix = f'ws://{IP}:{GATE}/devtools/browser/'
+        if not url.startswith(prefix):
+            raise ValueError('Unexpected CDP endpoint')
+        return url.replace(prefix, f'ws://{IP}:{BACKEND}/devtools/browser/', 1)
     finally:
         conn.close()
 
@@ -92,6 +95,8 @@ async def spawn(*args):
 class Session:
     def __init__(self, node, mode):
         self.node, self.user = node, mode in ("--user", "--container")
+        self.existing = mode == '--user' and 'LL_EXISTING_GATE' in os.environ
+        self.browser_url = None
         self.address = IP
         if mode == "--container":
             # Only the pausable gate crosses the private Docker bridge.
@@ -124,6 +129,8 @@ class Session:
         self.credentials = json.dumps(dict(url=url, password=password)).encode() + b'\n'
         while self.host.returncode is None:
             try:
+                if self.existing:
+                    self.browser_url = await asyncio.to_thread(discovery)
                 await self.resume()
                 return
             except (OSError, http.client.HTTPException):
@@ -205,8 +212,6 @@ class Session:
         self.stopping.set()
         async with self.lock:
             await self.pause()
-            if self.host:
-                self.host.stdin.close()
             try:
                 await self.revoke()
             except Exception:
@@ -214,6 +219,16 @@ class Session:
                     self.worker.kill()
                     await self.worker.wait()
             if self.host:
+                if self.browser_url and self.host.returncode is None:
+                    # Close only the browser endpoint pinned at startup, not
+                    # whatever is listening on the port during shutdown.
+                    closer = await spawn(self.node, HERE / 'control.cjs', '_close')
+                    await closer.communicate(self.browser_url.encode())
+                    try:
+                        await asyncio.wait_for(self.host.wait(), 10)
+                    except asyncio.TimeoutError:
+                        pass
+                self.host.stdin.close()
                 await self.host.wait()
 
 
@@ -255,6 +270,10 @@ async def serve(directory, node, mode):
 
 if __name__ == '__main__':
     try:
+        if sys.argv[-1] == '--user' and 'LL_EXISTING_GATE' in os.environ:
+            GATE = int(os.environ['LL_EXISTING_GATE'])
+            if not 1024 <= GATE <= 65535 or GATE == BACKEND:
+                raise ValueError('Invalid agent port')
         asyncio.run(serve(*sys.argv[1:]))
     except Exception:
         print('error: start failed; check status, launcher, profile and CDP ports')

@@ -1,3 +1,5 @@
+> To keep your existing OpenClaw browser, use [existing-profile mode](EXISTING.md) instead.
+
 # Opt-in browser handoff pilot
 
 For an operator-led test without the native installer or OpenClaw changes, see [Compose trial](CONTAINER.md). The host installation steps below are for the native VM path.

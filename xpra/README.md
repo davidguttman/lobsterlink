@@ -1,3 +1,5 @@
+> To keep your existing OpenClaw browser, use [existing-profile mode](EXISTING.md) instead.
+
 **For the opt-in v2 controller and hosted viewer see [Pilot](PILOT.md).** The instructions below describe the disposable demos only.
 
 # Xpra browser handoff experiment

@@ -94,8 +94,8 @@ The `client/` directory is the standalone static viewer entrypoint that powers `
 
 ## Experimental browser handoff
 
-See the [local Xpra prototype](xpra/README.md) for a Linux-only, whole-browser experiment separate from the extension.
+**Already using OpenClaw on Linux?** [Share your existing Chrome profile](xpra/EXISTING.md)
+with Xpra and WebRTC. One browser restart, no migration. This is an opt-in pilot.
 
-**Existing installs:** the extension, tab-sharing skill, default viewer and
-`#host=` links stay on v1. The [opt-in v2 pilot](xpra/PILOT.md) has its own
-launcher, profile, skill and viewer. Do not upgrade a v1 profile in place.
+The released v1 extension, tab-sharing skill, viewer and `#host=` links stay
+unchanged. For a deliberately separate test browser see the [isolated pilot](xpra/PILOT.md).

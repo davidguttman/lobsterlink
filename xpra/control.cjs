@@ -41,6 +41,16 @@ async function worker() {
 
 async function main(args) {
   const [command, mode] = args;
+  if (args.length === 1 && command === '_close') {
+    const url = require('node:fs').readFileSync(0, 'utf8');
+    if (!/^ws:\/\/127\.0\.0\.1:19223\/devtools\/browser\/[a-f0-9-]+$/.test(url)) throw Error();
+    const ws = new WebSocket(url);
+    const timeout = setTimeout(() => process.exit(1), 5000);
+    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+    ws.onclose = () => clearTimeout(timeout);
+    ws.onerror = () => process.exit(1);
+    return;
+  }
   if (args.length === 1 && command === '_relay') return worker();
   if (!(args.length === 1 && ['start', 'status', 'share', 'revoke', 'resume', 'stop'].includes(command)) &&
       !(args.length === 2 && command === 'start' && mode === '--user')) {

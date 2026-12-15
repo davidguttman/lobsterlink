@@ -1,3 +1,5 @@
+> To keep your existing OpenClaw browser, use [existing-profile mode](EXISTING.md) instead.
+
 # LobsterLink v2 — reversible Compose trial
 
 This runs **another browser**, not the extension or the browser OpenClaw

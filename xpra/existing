@@ -1,0 +1,223 @@
+#!/usr/bin/python3 -I
+"""Operator CLI for one existing OpenClaw-managed Linux Chrome profile."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+ROOT = Path.home() / '.local/state/lobsterlink-existing'
+PLAN = ROOT / 'browser.json'
+IP = '127.0.0.1'
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def status(name):
+    raw = subprocess.check_output(['openclaw', 'browser', '--browser-profile', name,
+                                   'status', '--json'], timeout=45)
+    info = json.loads(raw)
+    port = info['cdpPort']
+    require(info['profile'] == name and info['driver'] == 'openclaw' and
+            info['transport'] == 'cdp' and info['engine'] == 'chromium' and
+            isinstance(port, int) and 1024 <= port <= 65535 and port not in (14500, 19223)
+            and info['cdpUrl'].rstrip('/') == f'http://{IP}:{port}',
+            'Expected a local managed Chromium profile on an available loopback port')
+    return info
+
+
+def identity(name, path, exe):
+    require(path.is_absolute() and path.resolve() == path and
+            path.parts[-3:] == ('browser', name, 'user-data') and
+            path.stat().st_uid == os.getuid() and os.access(path, os.W_OK),
+            'Expected the existing owned OpenClaw user-data directory')
+    for file in (path / 'Local State', path / 'Default/Preferences'):
+        require(file.is_file() and not file.is_symlink() and file.stat().st_uid == os.getuid(),
+                'Incomplete or unowned Chrome profile')
+    require(exe.is_absolute() and exe.name in ('chrome', 'chromium') and
+            exe.resolve() == exe and os.access(exe, os.X_OK), 'Unsupported Chrome executable')
+    return [[s.st_dev, s.st_ino] for s in (path.stat(), exe.stat())]
+
+
+def capture(info):
+    name, port, pid = info['profile'], info['cdpPort'], info['pid']
+    require(info['running'] and info['headless'] and not info['attachOnly'] and
+            not info['noSandbox'] and isinstance(pid, int) and pid > 1,
+            'Start the sandboxed, managed headless profile in OpenClaw first')
+    path = Path(info['userDataDir'])
+    proc = Path(f'/proc/{pid}')
+    require(proc.stat().st_uid == os.getuid() and
+            os.readlink(path / 'SingletonLock') == f'{socket.gethostname()}-{pid}',
+            'Browser does not own this profile')
+    exe = (proc / 'exe').readlink()
+    stamp = identity(name, path, exe)
+    # Chromium may rewrite /proc/cmdline as a single space-separated title.
+    # Only accept simple, known switches. Never persist arbitrary command lines,
+    # proxy credentials, environment variables, or URLs.
+    words = (proc / 'cmdline').read_bytes().decode().replace('\0', ' ').split()
+    require(words[0] == str(exe) and not re.search(r'\s', str(path)),
+            'Unsupported command line or path')
+    args = []
+    for word in words[1:]:
+        if word in ('--headless=new', '--headless', '--disable-gpu', '--noerrdialogs',
+                    'about:blank') or word.startswith(('--ozone-platform=', '--ozone-platform-hint=',
+                                                        '--ozone-override-screen-size=')):
+            continue
+        if word.startswith(('--remote-debugging-port=', '--user-data-dir=')):
+            continue
+        require(word in ('--no-first-run', '--no-default-browser-check', '--disable-sync',
+                         '--disable-background-networking', '--disable-component-update',
+                         '--disable-session-crashed-bubble', '--hide-crash-restore-bubble',
+                         '--disable-dev-shm-usage', '--no-proxy-server', '--disable-extensions',
+                         '--password-store=basic', '--password-store=gnome-libsecret') or
+                re.fullmatch(r'--(?:enable|disable)-features=[a-zA-Z0-9_,.-]+', word) or
+                re.fullmatch(r'--(?:load-extension|disable-extensions-except)=/[a-zA-Z0-9_,./+-]+', word),
+                'Unsupported Chrome flags; refusing to silently change launch settings')
+        args.append(word)
+    for key, value in [('user-data-dir', path), ('remote-debugging-port', port)]:
+        require([w for w in words if w.startswith(f'--{key}=')] == [f'--{key}={value}'],
+                'Browser arguments do not match OpenClaw status')
+    require(any(w in words for w in ('--headless=new', '--headless')) and
+            [a for a in args if a.startswith('--password-store=')][-1:] == ['--password-store=basic'],
+            'Expected stock OpenClaw headless mode and password store')
+    return dict(name=name, port=port, path=str(path), exe=str(exe), stamp=stamp, args=args)
+
+
+def dependencies():
+    for binary in ('Xvfb', 'xauth', 'xpra', 'openssl', 'curl', 'node'):
+        require(shutil.which(binary), f'Missing {binary}')
+    require('v6.4.' in subprocess.check_output(['xpra', '--version'], text=True),
+            'Expected Xpra 6.4.x')
+    require((Path(os.getenv('XPRA_HTML', '/usr/share/xpra/www')) / 'index.html').is_file(),
+            'Set XPRA_HTML to the v20 html5 directory')
+    subprocess.run(['node', '-e', 'require("playwright")'], cwd=HERE, check=True)
+    for port in (14500, 19223):
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind((IP, port))
+
+
+def config_path(name):
+    return 'browser.profiles.' + name
+
+
+def settings(name):
+    key = config_path(name)
+    result = subprocess.run(['openclaw', 'config', 'get', key, '--json'], capture_output=True,
+                            text=True, timeout=60)
+    if result.returncode:
+        error = json.loads(result.stdout or result.stderr)
+        require(error['error']['message'].startswith('Config path is valid but unset: ' + key + '.'),
+                'Cannot read original settings')
+        return None
+    current = json.loads(result.stdout)
+    require(isinstance(current, dict) and
+            current.keys() <= {'cdpPort', 'driver', 'headless', 'attachOnly', 'executablePath', 'engine'}
+            and '__OPENCLAW_REDACTED__' not in result.stdout,
+            'Unsupported or redacted profile configuration')
+    return current
+
+
+def target(plan):
+    return dict(plan['original'] or {}, cdpPort=plan['port'], attachOnly=True, headless=False)
+
+
+def configure(plan, enable):
+    name = plan['name']
+    info = status(name)
+    require(info['cdpPort'] == plan['port'] and not info['running'] and not info['pid']
+            and not os.path.lexists(Path(plan['path']) / 'SingletonLock'),
+            'Stop this browser cleanly before changing settings')
+    before, after = plan['original'], target(plan)
+    if not enable:
+        before, after = after, before
+    require(settings(name) == before, 'Profile settings changed; refusing to overwrite them')
+    key = config_path(name)
+    if after is None:
+        # The CLI has no conditional unset. Only remove our exact, previously
+        # implicit profile, under operator-exclusive configuration access.
+        command = ['unset', key]
+    else:
+        expectation = (['--expect-current-absent'] if before is None else
+                       ['--expect-current-json', json.dumps(before)])
+        command = ['set', key, json.dumps(after), '--strict-json', *expectation]
+    subprocess.run(['openclaw', 'config', *command], check=True, timeout=90)
+    require(settings(name) == after, 'Check the profile settings before continuing')
+    print('Profile settings verified. Follow any CLI reload instructions.')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('command', choices='prepare enable start profile status share revoke resume stop restore forget'.split())
+    parser.add_argument('--profile', help='managed profile for prepare')
+    opts = parser.parse_args()
+    cmd, name = opts.command, opts.profile or 'openclaw'
+    require(os.getuid() != 0 and re.fullmatch('[a-z0-9-]+', name), 'Use the non-root OpenClaw user')
+    os.umask(0o077)
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stat = ROOT.lstat()
+    require(stat.st_uid == os.getuid() and stat.st_mode == 0o40700, 'Unsafe state directory')
+    # Separate IPC namespace from the optional fresh-browser pilot.
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(ROOT), PORT='14500')
+    env.pop('VIEWER_URL', None)
+    cli = ['node', str(HERE / 'control.cjs')]
+    if cmd == 'prepare':
+        require(not PLAN.exists(), 'Already prepared; stop and forget before changing profiles')
+        dependencies()
+        plan = capture(status(name))
+        plan['original'] = settings(name)
+        with PLAN.open('x') as file:
+            json.dump(plan, file)
+        print(f"Prepared {name}: {plan['exe']} with {plan['path']}. No browser or config changes.")
+        print('After saving work and stopping this profile, enable will set ' + config_path(name) + ':')
+        print(json.dumps(target(plan)))
+        return
+    require(opts.profile is None, 'Only prepare takes a profile')
+    if cmd in ('enable', 'restore', 'forget', 'start', 'profile'):
+        plan = json.loads(PLAN.read_text())
+    if cmd == 'profile':
+        print(plan['name'])
+        return
+    if cmd in ('enable', 'restore'):
+        if cmd == 'enable':
+            dependencies()
+        configure(plan, cmd == 'enable')
+        return
+    if cmd == 'forget':
+        require(subprocess.check_output(cli + ['status'], env=env).strip() == b'stopped',
+                'Stop the session first')
+        require(settings(plan['name']) == plan['original'], 'Restore profile settings first')
+        PLAN.unlink()
+        print('Removed launch plan only. Browser data untouched.')
+        return
+    if cmd == 'start':
+        dependencies()
+        path, exe = Path(plan['path']), Path(plan['exe'])
+        require(identity(plan['name'], path, exe) == plan['stamp'],
+                'Profile or binary changed; re-prepare from OpenClaw')
+        info = status(plan['name'])
+        require(info['cdpPort'] == plan['port'] and info['attachOnly'] and not info['headless']
+                and not info['running'] and not info['pid'], 'Expected the stopped, attach-only profile')
+        require(not os.path.lexists(path / 'SingletonLock'), 'Profile locked; never remove its lock')
+        require(settings(plan['name']) == target(plan), 'Unexpected profile configuration')
+        env.update(LL_PROFILE=str(path), LL_CHROME=str(exe), LL_EXISTING_GATE=str(plan['port']),
+                   LL_EXISTING_ARGS='\n'.join(plan['args']))
+        cli += [cmd, '--user']
+    else:
+        cli.append(cmd)
+    os.execvpe(cli[0], cli, env)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        sys.exit(f'Existing browser: {error}')

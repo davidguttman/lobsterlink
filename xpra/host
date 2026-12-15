@@ -36,7 +36,14 @@ args=(--ozone-platform=x11 --no-first-run --no-default-browser-check --disable-s
 if [[ -n ${LL_PROFILE:-} ]]; then
     cdp=${LL_CDP_PORT:-19223}
     [[ $LL_PROFILE == /* && $cdp != "$port" ]] && valid_port "$cdp" || exit 2
-    mkdir -p -- "$LL_PROFILE"
+    if [[ -n ${LL_EXISTING_GATE:-} ]]; then
+        [[ -f "$LL_PROFILE/Local State" && -f "$LL_PROFILE/Default/Preferences" &&
+            ! -L "$LL_PROFILE/SingletonLock" && ! -e "$LL_PROFILE/SingletonLock" ]] || exit 1
+        mapfile -t args <<< "${LL_EXISTING_ARGS:?}"
+        args+=(--ozone-platform=x11 --start-maximized)
+    else
+        mkdir -p -- "$LL_PROFILE"
+    fi
     command -v curl >/dev/null
     if (: >/dev/tcp/127.0.0.1/"$cdp") 2>/dev/null; then
         echo 'CDP port in use' >&2

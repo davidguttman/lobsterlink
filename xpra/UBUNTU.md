@@ -1,3 +1,5 @@
+> To keep your existing OpenClaw browser, use [existing-profile mode](EXISTING.md) instead.
+
 # Ubuntu 24.04 amd64 pilot (opt in)
 
 Use a **fresh disposable, single-tenant Ubuntu Server VM** with systemd,
