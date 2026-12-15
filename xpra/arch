@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Stage Arch packages without installing anything or requiring root.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd)
+case ${1:-} in
+    '') cmd=("$here/host") ;;
+    test) cmd=(node "$here/smoke.cjs") ;;
+    *) echo "Usage: xpra/arch [test]" >&2; exit 2 ;;
+esac
+stage=$(mktemp -d /tmp/lobster-deps.XXXXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+cd "$stage"
+pacman -Sp --needed xpra xorg-server-xvfb --print-format '%l %h' > packages
+while read -r url hash; do
+    [[ $url == https://* && $hash =~ ^[a-f0-9]{64}$ ]] || exit 1
+    curl -fsSL --proto '=https' "$url" -o package.zst
+    echo "$hash  package.zst" | sha256sum --check --status
+    tar -xf package.zst usr
+done < packages
+curl -fsSL --proto '=https' https://codeload.github.com/Xpra-org/xpra-html5/tar.gz/refs/tags/v20 -o html.tgz
+echo 'fe710c3df84c34a55fdde21f8eda82437ef9fe457fcc0bf1ff6f138ab6b4ab3d  html.tgz' | sha256sum --check --status
+tar -xf html.tgz
+export PATH="$stage/usr/bin:$PATH"
+export LD_LIBRARY_PATH="$stage/usr/lib"
+pylibs=("$stage"/usr/lib/python3.*/site-packages)
+export PYTHONPATH="${pylibs[0]}"
+export XPRA_HTML="$stage/xpra-html5-20/html5"
+if [[ -d $stage/usr/share/xpra ]]; then export XPRA_RESOURCES_DIR="$stage/usr/share/xpra"; fi
+xpra --version | grep -q 'v6\.4\.' || { echo 'Expected Xpra 6.4.x for HTML5 v20' >&2; exit 1; }
+"${cmd[@]}"

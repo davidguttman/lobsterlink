@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LobsterLink handoff</title>
+<style>
+  body { background:#102332;color:#f6fafb;font:18px/1.5 system-ui;margin:0;display:grid;place-items:center;min-height:100vh }
+  main { width:min(28rem,84vw);justify-self:center;padding:1rem 0 }
+  strong { color:#73e3d0;letter-spacing:.12em;font-size:.85rem }
+  h1 { line-height:1.1 }
+  button { font:inherit;border:0;padding:.7rem 1rem;border-radius:.5rem }
+  button { background:#73e3d0;color:#102332;font-weight:700;cursor:pointer }
+</style>
+<main>
+  <strong>LOBSTERLINK / LOCAL TEST</strong>
+  <h1>Browser handoff</h1>
+  <p>Test a popup and keyboard input without using a real account.</p>
+  <button>Open test sign-in</button>
+</main>
+<script>
+  const main = document.querySelector('main');
+  if (location.hash === '#verify') {
+    document.title = 'Verify handoff';
+    main.innerHTML = '<strong>LOBSTERLINK / STEP 2</strong><h1>Check input</h1><iframe title="Test challenge" sandbox="allow-scripts allow-forms" src="verify.html" style="width:100%;height:200px;border:0"></iframe>';
+    addEventListener("message", event => {
+      if (event.source !== document.querySelector("iframe").contentWindow || event.data !== "verified") return;
+      opener.postMessage("verified", "*");
+      window.close();
+    });
+  } else {
+    let popup;
+    document.querySelector('button').onclick = () => {
+      popup = window.open('#verify', 'verify', 'popup,width=510,height=450');
+    };
+    addEventListener('message', event => {
+      if (!popup || event.source !== popup || event.data !== 'verified') return;
+      document.title = 'Handoff complete';
+      main.innerHTML = '<strong>LOBSTERLINK / SUCCESS</strong><h1>Handoff complete</h1><p>Session retained.</p>';
+    });
+  }
+</script>

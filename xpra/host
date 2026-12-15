@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Foreground, single-browser Xpra experiment. Never expose this port publicly.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd)
+html=$(realpath -e "${XPRA_HTML:-/usr/share/xpra/www}") || { echo "Set XPRA_HTML to the xpra-html5 directory" >&2; exit 1; }
+port=${PORT:-14500}
+[[ $port =~ ^[0-9]{1,5}$ && $port -gt 1023 && $port -lt 65536 ]] || exit 2
+[[ -f "$html/index.html" ]] || { echo 'Set XPRA_HTML to the xpra-html5 directory' >&2; exit 1; }
+for bin in xpra Xvfb xauth openssl chromium; do
+    command -v "$bin" >/dev/null || { echo "Missing $bin" >&2; exit 1; }
+done
+root=$(mktemp -d /tmp/lobsterlink.XXXXXXXX)
+pid=
+cleanup() {
+    if [[ -n $pid ]]; then
+        kill -TERM "$pid" 2>/dev/null || :
+        wait "$pid" || :
+    fi
+    rm -rf -- "$root"
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM HUP
+mkdir "$root"/{home,run,sockets}
+openssl rand -hex 32 | tr -d '\n' > "$root/pass"
+export HOME="$root/home" XDG_RUNTIME_DIR="$root/run" XAUTHORITY="$root/home/.Xauthority"
+cp "$here"/{demo,verify}.html "$root/"
+cd "$root"
+env -i PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XAUTHORITY="$XAUTHORITY" \
+    LANG=C.UTF-8 PYTHONPATH="${PYTHONPATH:-}" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" \
+    XPRA_RESOURCES_DIR="${XPRA_RESOURCES_DIR:-/usr/share/xpra}" XPRA_AUTO_ABSTRACT_SOCKET=0 \
+    xpra start --splash=no --ssh-upgrade=no --daemon=no --systemd-run=no --start-via-proxy=no --use-display=no \
+    --xvfb="Xvfb +extension Composite -screen 0 1440x900x24 -nolisten tcp -noreset -auth $XAUTHORITY" \
+    --socket-dir="$root/sockets" --socket-dirs="$root/sockets" --sessions-dir="$root/run" \
+    --bind-ws="127.0.0.1:$port" --ws-auth="file:filename=$root/pass" --html="$html" \
+    --http-scripts=off --mdns=no --dbus=no --audio=no --pulseaudio=no --webcam=no \
+    --start-new-commands=no --control=no --shell=no --file-transfer=no --printing=no \
+    --clipboard=no --open-files=no --open-url=no --notifications=no --sharing=no --lock=yes \
+    --server-idle-timeout=300 --idle-timeout=900 --exit-with-children=yes --terminate-children=yes \
+    --start-child="chromium --ozone-platform=x11 --no-first-run --no-default-browser-check --disable-sync --start-maximized file://$root/demo.html" >&2 &
+pid=$!
+for ((i=0; i<300; i++)); do
+    if compgen -G "$root/run/*/chromium.pid" >/dev/null; then break; fi
+    kill -0 "$pid" 2>/dev/null || { echo "Xpra failed to start" >&2; exit 1; }
+    sleep 0.1
+done
+(( i < 300 )) || { echo "Browser startup timed out" >&2; exit 1; }
+printf 'Viewer: http://127.0.0.1:%s/\nPassword: %s\n' "$port" "$(<"$root/pass")"
+wait "$pid"
+pid=

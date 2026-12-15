@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Input test</title>
+<style>
+  body { margin:0; color:#f6fafb; font:18px/1.5 system-ui }
+  button,input { font:inherit; border:0; padding:.7rem 1rem; border-radius:.5rem }
+  input { width:100%; box-sizing:border-box; margin:.5rem 0 1rem }
+  button { background:#73e3d0; color:#102332; font-weight:700; cursor:pointer }
+</style>
+<form>
+  <label>Type “lobster” to continue<input required pattern="lobster" autocomplete="off"></label>
+  <button>Confirm</button>
+</form>
+<script>
+  document.querySelector('form').onsubmit = event => {
+    event.preventDefault();
+    parent.postMessage('verified', '*');
+  };
+</script>

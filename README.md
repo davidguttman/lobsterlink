@@ -91,3 +91,7 @@ This repo ships with a skill at `openclaw/lobsterlink-tab-share/SKILL.md`. It op
 ### Public web viewer
 
 The `client/` directory is the standalone static viewer entrypoint that powers `lobsterl.ink`. `client/viewer.js` is the shared viewer logic used by both the extension and hosted client; see `client/README.md` for the file layout.
+
+## Experimental browser handoff
+
+See the [local Xpra prototype](xpra/README.md) for a Linux-only, whole-browser experiment separate from the extension.
