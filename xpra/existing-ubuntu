@@ -97,6 +97,8 @@ for package in archives/*.deb; do
     dpkg-deb -x "$package" "$stage/payload"
 done
 cd "$stage/payload"
+# dpkg-deb restores the package root permissions over the destination.
+chmod 700 .
 [[ -x usr/bin/xpra ]] || die 'Xpra already installed on host? Use the manual setup instead.'
 find . -type f -perm /6000 -exec chmod a-s {} +
 cat >bin/xpra <<'EOF'
