@@ -11,17 +11,45 @@ endpoint() {
     curl -qfsS --max-time 3 --noproxy '*' http://127.0.0.1:19222/json/version |
         jq -er '.webSocketDebuggerUrl | select(startswith("ws://127.0.0.1:19222/devtools/browser/"))'
 }
+redact() {
+    sed -E '/password|token|credential|#xpra=|key=|:\/\//Id;s/[[:xdigit:]]{32,}/[redacted]/g'
+}
+diagnose() {
+    [[ $(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q network)") == healthy ]] || return 0
+    echo 'Checking Chrome and Xpra independently with fresh temporary profiles'
+    dc run -T --rm --no-deps --entrypoint /bin/bash browser -s 2>&1 <<'DIAG' | redact || :
+mkdir -p "$HOME"
+unset LL_STOP_ON_EOF
+timeout -k 5 20 "$LL_CHROME" --headless --no-first-run --user-data-dir="$(mktemp -d)" \
+    --dump-dom about:blank >/dev/null
+echo "Sandboxed headless Chrome exit: $?"
+export LL_PROFILE
+LL_PROFILE=$(mktemp -d) || exit 1
+# The host writes the random password to stdout. Never capture it.
+timeout -k 5 45 xpra/host >/dev/null &
+pid=$!
+while kill -0 "$pid" 2>/dev/null; do
+    # Snapshot any session logs before host teardown deletes its temporary dir.
+    for log in /tmp/lobsterlink.*/run/*/*.log; do
+        if [[ -f "$log" ]]; then tail -n 60 "$log" >"/tmp/diag-${log##*/}"; fi
+    done
+    sleep 0.1
+done
+wait "$pid"
+echo "Xpra host exit: $? (124 if still running at timeout)"
+for log in /tmp/diag-*.log; do if [[ -f "$log" ]]; then cat "$log"; fi; done
+DIAG
+}
 cleanup() {
     if (( $? != 0 )); then
         dc ps --all || :
         # Never dump container configs, credentials, CDP URLs or the profile.
-        dc logs --no-color --tail 50 2>&1 |
-            sed -E '/[Pp]assword|[Tt]oken|[Cc]redential|#xpra=|[Kk]ey=|:\/\//d;s/[[:xdigit:]]{32,}/[redacted]/g' || :
+        dc logs --no-color --tail 50 2>&1 | redact || :
     fi
     dc down -v
 }
 trap cleanup EXIT
-dc up --build --wait --wait-timeout 120
+dc up --build --wait --wait-timeout 120 || { diagnose; exit 1; }
 
 echo 'Checking published ports and running browser'
 docker inspect "$(dc ps -q network)" "$(dc ps -q browser)" |
