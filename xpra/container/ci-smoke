@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Disposable runner only. No user data, public signalling or invitations.
+set -euo pipefail
+cd "$(dirname "$0")"
+export COMPOSE_PROJECT_NAME
+COMPOSE_PROJECT_NAME="ll-ci-$(openssl rand -hex 8)"
+dc() { docker compose -f compose.yaml "$@"; }
+browser() { dc exec -T browser "$@"; }
+cli() { browser node xpra/control.cjs "$@"; }
+endpoint() {
+    curl -qfsS --max-time 3 --noproxy '*' http://127.0.0.1:19222/json/version |
+        jq -er '.webSocketDebuggerUrl | select(startswith("ws://127.0.0.1:19222/devtools/browser/"))'
+}
+cleanup() {
+    if (( $? != 0 )); then
+        dc ps --all || :
+        # Never dump container configs, credentials, CDP URLs or the profile.
+        dc logs --no-color --tail 50 2>&1 |
+            sed -E '/[Pp]assword|[Tt]oken|[Cc]redential|#xpra=|[Kk]ey=|:\/\//d;s/[[:xdigit:]]{32,}/[redacted]/g' || :
+    fi
+    dc down -v
+}
+trap cleanup EXIT
+dc up --build --wait --wait-timeout 120
+
+echo 'Checking published ports and running browser'
+docker inspect "$(dc ps -q network)" "$(dc ps -q browser)" |
+    jq -e '[.[].HostConfig.PortBindings // {} | to_entries[]] ==
+        [{"key":"19222/tcp","value":[{"HostIp":"127.0.0.1","HostPort":"19222"}]}]' >/dev/null
+original=$(endpoint)
+[[ $(cli status) == agent ]]
+browser node --input-type=module <<'JS'
+import { chromium } from 'playwright';
+import assert from 'node:assert/strict';
+assert.notEqual(process.getuid(), 0);
+const browser = await chromium.connectOverCDP('http://127.0.0.1:19222');
+const page = await browser.contexts()[0].newPage();
+await page.goto('chrome://sandbox/');
+await page.getByText('You are adequately sandboxed.').waitFor({ timeout: 5000 });
+await page.close();
+await browser.close();
+// Exercise the second Chrome process used by the relay, without signaling.
+const relay = await chromium.launch({ chromiumSandbox: true, executablePath: process.env.LL_CHROME });
+await relay.close();
+JS
+
+echo 'Checking private-network isolation against a known listening host socket'
+gateway=$(docker inspect "$(dc ps -q network)" |
+    jq -er '.[0].NetworkSettings.Networks | to_entries[0].value.Gateway')
+python3 - "$gateway" <<'PY'
+import socket, subprocess, sys
+with socket.create_server((sys.argv[1], 0)) as server:
+    addr = server.getsockname()
+    with socket.create_connection(addr, timeout=3):
+        server.accept()[0].close()
+    probe = """
+import socket, sys
+try:
+    socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=3)
+except OSError:
+    sys.exit(0)
+sys.exit('Container reached the bridge gateway')
+"""
+    subprocess.run(['docker', 'compose', '-f', 'compose.yaml', 'exec', '-T', 'browser',
+                    'python3', '-c', probe, addr[0], str(addr[1])], check=True)
+PY
+
+echo 'Checking revoke and explicit resume'
+[[ $(cli revoke) == paused ]]
+if endpoint >/dev/null 2>&1; then echo 'Debugger still reachable' >&2; exit 1; fi
+[[ $(cli resume) == agent ]]
+[[ $(endpoint) == "$original" ]]
+
+echo 'Checking profile retention across recreation, then removal'
+volume=$(docker inspect "$(dc ps -q browser)" |
+    jq -er '.[0].Mounts[] | select(.Destination == "/data" and .Type == "volume") | .Name')
+browser touch /data/profile/ci-marker
+dc down
+dc up --wait --wait-timeout 120
+browser test -f /data/profile/ci-marker
+endpoint >/dev/null
+dc down -v
+trap - EXIT
+remaining=$(docker volume ls -q)
+if grep -Fxq "$volume" <<< "$remaining"; then echo 'Profile volume remains' >&2; exit 1; fi
+[[ -z $(dc ps -aq) ]]
+if endpoint >/dev/null 2>&1; then echo 'Gate remains after teardown' >&2; exit 1; fi
+echo 'Compose checks passed'

@@ -1,5 +1,7 @@
 # Opt-in browser handoff pilot
 
+For an operator-led test without the native installer or OpenClaw changes, see [Compose trial](CONTAINER.md). The host installation steps below are for the native VM path.
+
 This is a second browser, not an extension upgrade. Keep the v1 extension,
 `lobsterlink-tab-share`, existing browser profiles, default profile, and
 `https://lobsterl.ink/#host=…` unchanged. A v1 tab cannot become a v2

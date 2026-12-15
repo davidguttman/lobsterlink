@@ -1,0 +1,10 @@
+**
+!lib/peerjs.min.js
+!xpra/container/install
+!xpra/container/start
+!xpra/control.py
+!xpra/control.cjs
+!xpra/relay.cjs
+!xpra/rtc.js
+!xpra/turn.cjs
+!xpra/host

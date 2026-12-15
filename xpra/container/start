@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+umask 077
+if [ "$(id -u)" != 1000 ] || [ ! -w /data ]; then
+    echo 'Expected a writable, UID 1000-owned profile volume at /data' >&2
+    exit 1
+fi
+mkdir -p "$HOME"
+if ! /usr/bin/unshare --user true; then
+    echo 'Chrome needs unprivileged user namespaces. Check host policy and the Compose seccomp profile.' >&2
+    exit 1
+fi
+exec /usr/bin/python3 -I -B -u /app/xpra/control.py /tmp/lobsterlink-1000 /usr/local/bin/node --container

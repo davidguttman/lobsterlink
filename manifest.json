@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LobsterLink",
-  "version": "12.15.15.15",
+  "version": "12.15.15.20",
   "description": "Remote browser tab viewing and control via WebRTC",
   "permissions": [
     "tabs",

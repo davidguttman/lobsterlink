@@ -1,4 +1,4 @@
-"""Linux session owner. Private, serialized control; loopback CDP only in agent mode."""
+"""Linux session owner. Private, serialized control; loopback Chrome, gated agent access."""
 import asyncio
 import fcntl
 import http.client
@@ -36,14 +36,15 @@ async def pump(reader, writer):
 
 
 class Gate:
-    def __init__(self):
+    def __init__(self, address):
+        self.address = address
         self.server = None
         self.connections = set()
 
     async def open(self):
         if not await asyncio.to_thread(discovery):
             raise ValueError('Unexpected CDP endpoint')
-        self.server = await asyncio.start_server(self.accept, IP, GATE)
+        self.server = await asyncio.start_server(self.accept, self.address, GATE)
 
     def accept(self, reader, writer):
         # Never reuse a Gate: late accepts from an old listener stay denied.
@@ -89,8 +90,15 @@ async def spawn(*args):
 
 
 class Session:
-    def __init__(self, node, user):
-        self.node, self.user = node, user
+    def __init__(self, node, mode):
+        self.node, self.user = node, mode in ("--user", "--container")
+        self.address = IP
+        if mode == "--container":
+            # Only the pausable gate crosses the private Docker bridge.
+            # The sidecar restricts ingress to the gateway; host publish is loopback.
+            if not Path("/.dockerenv").exists():
+                raise RuntimeError("Container mode requires Docker")
+            self.address = "0.0.0.0"
         self.gate = self.host = self.worker = None
         self.lock = asyncio.Lock()
         self.stopping = asyncio.Event()
@@ -101,7 +109,7 @@ class Session:
         for port in (GATE, BACKEND):
             with socket.socket() as probe:
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                probe.bind((IP, port))
+                probe.bind((self.address if port == GATE else IP, port))
         if self.user:
             if not os.path.isabs(os.environ.get('LL_PROFILE', '')):
                 raise ValueError('Need an absolute LL_PROFILE')
@@ -123,7 +131,7 @@ class Session:
         raise RuntimeError('Host stopped')
 
     async def resume(self):
-        gate = Gate()
+        gate = Gate(self.address)
         await gate.open()
         self.gate = gate
 
@@ -221,7 +229,7 @@ async def serve(directory, node, mode):
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     path = root / 'control.sock'
     path.unlink(missing_ok=True)
-    session = Session(node, mode == '--user')
+    session = Session(node, mode)
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         asyncio.get_running_loop().add_signal_handler(sig, session.stopping.set)
     server = None

@@ -1,0 +1,51 @@
+name: lobsterlink-v2
+
+services:
+  # Own only this stack's network namespace. Never mount the Docker socket
+  # or use host networking here. Browser cannot edit these filter rules.
+  network:
+    build: ./firewall
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    read_only: true
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:19222:19222"
+    healthcheck:
+      test: ["CMD", "nft", "list", "table", "inet", "lobsterlink"]
+      interval: 3s
+      timeout: 2s
+      retries: 5
+
+  browser:
+    build:
+      context: ../..
+      dockerfile: xpra/container/Dockerfile
+    network_mode: service:network
+    depends_on:
+      network:
+        condition: service_healthy
+    user: "1000:1000"
+    init: true
+    cap_drop: [ALL]
+    security_opt:
+      - "no-new-privileges:true"
+      - seccomp=./seccomp.json
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,exec,mode=1777,size=512m
+    pids_limit: 512
+    shm_size: 512m
+    volumes:
+      - profile:/data
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD-SHELL", "node xpra/control.cjs status | grep -Ex 'agent|sharing|paused'"]
+      start_period: 50s
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+volumes:
+  profile:
