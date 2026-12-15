@@ -1,0 +1,21 @@
+name: Xpra existing browser
+on:
+  push:
+    branches: [xpra-handoff]
+permissions:
+  contents: read
+jobs:
+  private-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Select hosted Node 24
+        run: |
+          node24=$(find "$RUNNER_TOOL_CACHE/node" -path '*/24.*/x64/bin/node' -print -quit)
+          test -x "$node24"
+          dirname "$node24" >> "$GITHUB_PATH"
+      - name: Install private dependencies, test sandboxed Chrome under Xpra, remove
+        run: xpra/existing-ubuntu-ci

@@ -1,0 +1,70 @@
+#!/bin/bash
+# Only for the disposable Ubuntu 24.04 hosted runner. Never share a link.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+cd "$(dirname "$0")"
+export HOME LL_PROFILE LL_CHROME=/opt/google/chrome/chrome LL_EXISTING_GATE=29327
+HOME=$(mktemp -d "$RUNNER_TEMP/ll.XXXXXXXX")
+LL_PROFILE="$HOME/profile"
+export XDG_RUNTIME_DIR="$HOME/.local/state/lobsterlink-existing"
+umask 077
+mkdir -p "$XDG_RUNTIME_DIR"
+export LL_EXISTING_ARGS=$'--no-first-run\n--no-default-browser-check\n--password-store=basic'
+bundle="$HOME/.local/share/lobsterlink-existing-ubuntu"
+cli() { node control.cjs "$@"; }
+cleanup() {
+    if [[ -S $XDG_RUNTIME_DIR/lobsterlink-$UID/control.sock ]]; then cli stop; fi
+    rm -r -- "$HOME"
+}
+trap cleanup EXIT
+./existing-ubuntu install
+if ./existing-ubuntu install; then exit 1; fi
+# shellcheck disable=SC1091
+source "$bundle/env"
+[[ $(./existing-ubuntu status) == stopped ]]
+echo 'Seed an existing sandboxed headless profile with one persistent cookie'
+node <<'JS'
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launchPersistentContext(process.env.LL_PROFILE, {
+    chromiumSandbox: true, executablePath: process.env.LL_CHROME, args: ['--password-store=basic']
+  });
+  await browser.addCookies([{name: 'll-ci', value: 'before', url: 'https://example.org/', expires: Date.now()/1000 + 600}]);
+  await browser.close();
+})();
+JS
+if ! cli start --user; then
+    # Only the synthetic profile on this disposable runner. Avoid logging host stdout.
+    timeout -k 5 20 ./host >/dev/null 2> "$HOME/diagnostics" || :
+    sed -E '/password|token|credential|#xpra=|key=|:\/\//Id;s/[[:xdigit:]]{32,}/[redacted]/g' "$HOME/diagnostics" | tail -80
+    exit 1
+fi
+[[ $(./existing-ubuntu status) == agent ]]
+if ./existing-ubuntu remove; then exit 1; fi
+echo 'Check Chrome sandbox, retained cookie and private controller'
+node <<'JS'
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+(async () => {
+  const browser = await chromium.connectOverCDP('http://127.0.0.1:' + process.env.LL_EXISTING_GATE);
+  const context = browser.contexts()[0];
+  const page = await context.newPage();
+  await page.goto('chrome://sandbox/');
+  await page.getByText('You are adequately sandboxed.').waitFor({timeout: 5000});
+  assert.equal((await context.cookies('https://example.org/')).find(c => c.name === 'll-ci')?.value, 'before');
+  await browser.close();
+})();
+JS
+endpoint="http://127.0.0.1:$LL_EXISTING_GATE/json/version"
+original=$(curl -qfsS "$endpoint")
+[[ $(./existing-ubuntu revoke) == paused ]]
+if curl -qfs "$endpoint" >/dev/null; then exit 1; fi
+[[ $(./existing-ubuntu resume) == agent ]]
+[[ $(curl -qfsS "$endpoint") == "$original" ]]
+[[ $(./existing-ubuntu stop) == stopped ]]
+./existing-ubuntu remove
+[[ ! -e $bundle && -f "$LL_PROFILE/Local State" && ! -L "$LL_PROFILE/SingletonLock" ]]
+for port in "$LL_EXISTING_GATE" 19223 14500; do
+    if (: > /dev/tcp/127.0.0.1/"$port") 2>/dev/null; then exit 1; fi
+done
+echo 'Private runtime smoke test passed'

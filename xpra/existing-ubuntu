@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Private runtime for xpra/existing. Never run APT installs or package scripts.
+set -euo pipefail
+umask 077
+die() { echo "LobsterLink: $*" >&2; exit 1; }
+[[ $EUID != 0 && $HOME =~ ^/[a-zA-Z0-9_./-]+$ ]] || die 'Expected a normal non-root home directory'
+here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
+base="$HOME/.local/share"
+bundle="$base/lobsterlink-existing-ubuntu"
+marker=lobsterlink-existing-ubuntu-v1
+verify() {
+    [[ ! -L $bundle && -O $bundle && $(stat -c %a "$bundle") == 700 &&
+        -f $bundle/owner && $(<"$bundle/owner") == "$marker" ]] || die "Expected private runtime at $bundle"
+}
+case ${1:-} in
+    install) [[ $# == 1 ]] || die 'Unexpected argument' ;;
+    remove)
+        [[ $# == 1 ]] || die 'Unexpected argument'
+        verify
+        [[ ! -e $HOME/.local/state/lobsterlink-existing/browser.json ]] || die 'Stop, restore and forget before removing'
+        [[ $("$here/existing" status) == stopped ]] || die 'Stop the session before removing'
+        rm -r -- "$bundle"
+        echo 'Removed private runtime only.'
+        exit ;;
+    '') die 'Usage: xpra/existing-ubuntu install | remove | <existing subcommand> [options]' ;;
+    *)
+        verify
+        # shellcheck disable=SC1091
+        source "$bundle/env"
+        exec "$here/existing" "$@" ;;
+esac
+
+# shellcheck disable=SC1091
+source /etc/os-release
+[[ $ID == ubuntu && ${VERSION_ID:-} == 24.04 && $(uname -m) == x86_64 ]] || die 'Requires Ubuntu 24.04 amd64'
+missing=()
+for tool in apt-get dpkg-deb curl gpg openssl node tar sha256sum; do
+    command -v "$tool" >/dev/null || missing+=("$tool")
+done
+[[ -r /usr/share/keyrings/ubuntu-archive-keyring.gpg ]] || missing+=(ubuntu-keyring)
+[[ -x /usr/bin/python3.12 ]] || missing+=(python3.12)
+# Xvfb invokes xkbcomp at a compiled-in absolute path.
+[[ -x /usr/bin/xkbcomp ]] || missing+=(x11-xkb-utils)
+[[ -f /usr/share/X11/xkb/rules/evdev ]] || missing+=(xkb-data)
+(( ! ${#missing[@]} )) || die "Missing host prerequisites: ${missing[*]}"
+node -e 'process.exit(+process.versions.node.split(".")[0] >= 24 ? 0 : 1)' || die 'Requires Node 24+'
+mkdir -p "$base"
+[[ ! -e $bundle && ! -L $bundle ]] || die "Refusing to replace $bundle"
+stage=$(mktemp -d "$base/.ll-stage.XXXXXXXX")
+trap 'rm -r -- "$stage"' EXIT
+mkdir -p "$stage"/{payload/bin,apt/{lists/partial,archives/partial,empty,keys}}
+cd "$stage/apt"
+fetch() { curl -qfsSL --proto '=https' --retry 3 "$1" -o "$2"; }
+fetch https://xpra.org/gpg.asc key.asc
+fingerprint=$(gpg --homedir "$PWD/keys" --batch --show-keys --with-colons key.asc |
+    awk -F: '/^pub:/{p=1} /^fpr:/ && p {print $10; p=0}')
+[[ $fingerprint == B4993B57323148E37977E5D873254CAD17978FAF ]] || die 'Wrong Xpra signing key'
+gpg --homedir "$PWD/keys" --batch --dearmor <key.asc >xpra.gpg
+
+# Use private signed indexes and archives, no host config, hooks, locks or caches.
+cat >apt.conf <<EOF
+Dir::Etc "$PWD";
+Dir::Etc::main "/dev/null";
+Dir::Etc::parts "empty";
+Dir::Etc::sourceparts "empty";
+Dir::Etc::preferencesparts "empty";
+Dir::State "$PWD";
+Dir::State::status "/var/lib/dpkg/status";
+Dir::Cache "$PWD";
+Dir::Log "$PWD";
+Acquire::Languages "none";
+Acquire::Retries "3";
+Debug::NoLocking "true";
+EOF
+cat >sources.list <<EOF
+deb [arch=amd64 signed-by=$PWD/xpra.gpg] https://xpra.org/ noble main
+deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main universe
+deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble-updates main universe
+deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.ubuntu.com/ubuntu noble-security main universe
+EOF
+cat >preferences <<'EOF'
+Package: xpra-common xpra-codecs xpra-server xpra-x11
+Pin: origin xpra.org
+Pin-Priority: 990
+
+Package: *
+Pin: origin xpra.org
+Pin-Priority: -1
+EOF
+APT_CONFIG="$PWD/apt.conf" apt-get update --error-on=any
+APT_CONFIG="$PWD/apt.conf" apt-get -y --download-only --no-install-recommends --no-remove install \
+    xpra-{common,server,x11,codecs}=6.4.4-r0-1 xauth xvfb x11-utils \
+    python3-gi-cairo python3-cryptography python3-dbus python3-xdg python3-lz4 python3-netifaces \
+    gir1.2-gtk-3.0 gir1.2-rsvg-2.0
+for package in archives/*.deb; do
+    # Never run control scripts or install units, settings or privileged files.
+    dpkg-deb -x "$package" "$stage/payload"
+done
+cd "$stage/payload"
+[[ -x usr/bin/xpra ]] || die 'Xpra already installed on host? Use the manual setup instead.'
+find . -type f -perm /6000 -exec chmod a-s {} +
+cat >bin/xpra <<'EOF'
+#!/bin/bash
+set -eu
+root=$(cd "$(dirname "$0")/../usr" && pwd)
+export PATH="$root/bin:$PATH" PYTHONNOUSERSITE=1 PYTHONPATH="$root/lib/python3/dist-packages"
+export LD_LIBRARY_PATH="$root/lib/x86_64-linux-gnu:$root/lib"
+export GI_TYPELIB_PATH="$root/lib/x86_64-linux-gnu/girepository-1.0"
+export XDG_DATA_DIRS="$root/share:/usr/local/share:/usr/share" XPRA_RESOURCES_DIR="$root/share/xpra"
+if [[ ${1:-} == start ]]; then
+    set -- "$@" --start-env=LD_LIBRARY_PATH= --start-env=PYTHONPATH= --start-env=GI_TYPELIB_PATH= \
+        --start-env=PATH=/usr/local/bin:/usr/bin:/bin --start-env=XDG_DATA_DIRS=/usr/local/share:/usr/share
+fi
+exec "$root/bin/xpra" "$@"
+EOF
+chmod 700 bin/xpra
+for tool in Xvfb xauth; do
+    if [[ -x usr/bin/$tool ]]; then ln -s "../usr/bin/$tool" "bin/$tool"; fi
+done
+
+module() {
+    fetch "https://registry.npmjs.org/$1/-/$1-1.64.1.tgz" ../module.tgz
+    [[ $(openssl dgst -sha512 -binary ../module.tgz | openssl base64 -A) == "$2" ]] || die "Bad checksum: $1"
+    mkdir -p "node_modules/$1"
+    tar --no-same-owner -xzf ../module.tgz --strip-components=1 -C "node_modules/$1"
+}
+module playwright 'HCrVhHr5QQuwYoswEUGTb7gGp522yflbv/ST8nF4sFWGuLjQCt17Q/EubpGGSNKYn1tsTCPZxqHhHCfVURu7UA=='
+module playwright-core 'BC4s8y6SEVA6Q1rSxZTto8hI1KUI3xXlHGZgvGqP4IqPdI/a6FX9H29IDNz7vKo9l21b6LfYosScPL6M3xxyDQ=='
+fetch https://codeload.github.com/Xpra-org/xpra-html5/tar.gz/refs/tags/v20 ../html.tgz
+echo 'fe710c3df84c34a55fdde21f8eda82437ef9fe457fcc0bf1ff6f138ab6b4ab3d  ../html.tgz' | sha256sum -c -
+tar --no-same-owner -xzf ../html.tgz
+cat >./env <<'EOF'
+_ll_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+export PATH="$_ll_root/bin:$PATH" NODE_PATH="$_ll_root/node_modules" XPRA_HTML="$_ll_root/xpra-html5-20/html5"
+unset _ll_root
+EOF
+# shellcheck disable=SC1091
+source ./env
+xpra --version | grep 'v6\.4\.4'
+node -e 'require("playwright")'
+[[ -f $XPRA_HTML/index.html ]]
+echo "$marker" >owner
+cd "$base"
+mv -nT "$stage/payload" "$bundle"
+[[ ! -d $stage/payload ]] || die 'Another installation won the race'
+echo "Private runtime ready at $bundle. No browser or OpenClaw changes."

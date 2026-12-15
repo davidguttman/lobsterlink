@@ -50,8 +50,8 @@ def identity(name, path, exe):
 def capture(info):
     name, port, pid = info['profile'], info['cdpPort'], info['pid']
     require(info['running'] and info['headless'] and not info['attachOnly'] and
-            not info['noSandbox'] and isinstance(pid, int) and pid > 1,
-            'Start the sandboxed, managed headless profile in OpenClaw first')
+            isinstance(info['noSandbox'], bool) and isinstance(pid, int) and pid > 1,
+            'Start the managed headless profile in OpenClaw first')
     path = Path(info['userDataDir'])
     proc = Path(f'/proc/{pid}')
     require(proc.stat().st_uid == os.getuid() and
@@ -59,17 +59,27 @@ def capture(info):
             'Browser does not own this profile')
     exe = (proc / 'exe').readlink()
     stamp = identity(name, path, exe)
+    args = launch_args((proc / 'cmdline').read_bytes().decode(), exe, path, port, info['noSandbox'])
+    return dict(name=name, port=port, path=str(path), exe=str(exe), stamp=stamp, args=args)
+
+
+def launch_args(raw, exe, path, port, no_sandbox):
     # Chromium may rewrite /proc/cmdline as a single space-separated title.
-    # Only accept simple, known switches. Never persist arbitrary command lines,
-    # proxy credentials, environment variables, or URLs.
-    words = (proc / 'cmdline').read_bytes().decode().replace('\0', ' ').split()
+    # Preserve the spaces only inside a recognized stock Linux Chrome UA.
+    # Never persist arbitrary command lines, credentials or URLs.
+    line = raw.replace('\0', ' ').strip()
+    words = re.split(r' +(?=--|about:blank(?: |$))', line)
     require(words[0] == str(exe) and not re.search(r'\s', str(path)),
             'Unsupported command line or path')
+    require(words.count('--no-sandbox') == int(no_sandbox),
+            'Sandbox flags do not match OpenClaw status')
     args = []
     for word in words[1:]:
         if word in ('--headless=new', '--headless', '--disable-gpu', '--noerrdialogs',
-                    'about:blank') or word.startswith(('--ozone-platform=', '--ozone-platform-hint=',
-                                                        '--ozone-override-screen-size=')):
+                    '--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+                    'about:blank') or re.fullmatch(
+                        r'--ozone-(?:platform(?:-hint)?=(?:x11|wayland|headless|auto)|'
+                        r'override-screen-size=[0-9]+,[0-9]+)', word):
             continue
         if word.startswith(('--remote-debugging-port=', '--user-data-dir=')):
             continue
@@ -77,7 +87,10 @@ def capture(info):
                          '--disable-background-networking', '--disable-component-update',
                          '--disable-session-crashed-bubble', '--hide-crash-restore-bubble',
                          '--disable-dev-shm-usage', '--no-proxy-server', '--disable-extensions',
+                         '--mute-audio', '--enable-gpu',
                          '--password-store=basic', '--password-store=gnome-libsecret') or
+                re.fullmatch(r'--user-agent=Mozilla/5\.0 \(X11; Linux x86_64\) AppleWebKit/537\.36 '
+                             r'\(KHTML, like Gecko\) Chrome/[0-9]{2,3}\.0\.0\.0 Safari/537\.36', word) or
                 re.fullmatch(r'--(?:enable|disable)-features=[a-zA-Z0-9_,.-]+', word) or
                 re.fullmatch(r'--(?:load-extension|disable-extensions-except)=/[a-zA-Z0-9_,./+-]+', word),
                 'Unsupported Chrome flags; refusing to silently change launch settings')
@@ -88,7 +101,7 @@ def capture(info):
     require(any(w in words for w in ('--headless=new', '--headless')) and
             [a for a in args if a.startswith('--password-store=')][-1:] == ['--password-store=basic'],
             'Expected stock OpenClaw headless mode and password store')
-    return dict(name=name, port=port, path=str(path), exe=str(exe), stamp=stamp, args=args)
+    return args
 
 
 def dependencies():
@@ -120,7 +133,7 @@ def settings(name):
         return None
     current = json.loads(result.stdout)
     require(isinstance(current, dict) and
-            current.keys() <= {'cdpPort', 'driver', 'headless', 'attachOnly', 'executablePath', 'engine'}
+            current.keys() <= {'cdpPort', 'driver', 'headless', 'attachOnly', 'executablePath', 'engine', 'color'}
             and '__OPENCLAW_REDACTED__' not in result.stdout,
             'Unsupported or redacted profile configuration')
     return current
@@ -156,12 +169,23 @@ def configure(plan, enable):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices='prepare enable start profile status share revoke resume stop restore forget'.split())
-    parser.add_argument('--profile', help='managed profile for prepare')
+    parser.add_argument('command', choices='check prepare enable start profile status share revoke resume stop restore forget'.split())
+    parser.add_argument('--profile', help='managed profile for check or prepare')
     opts = parser.parse_args()
     cmd, name = opts.command, opts.profile or 'openclaw'
     require(os.getuid() != 0 and re.fullmatch('[a-z0-9-]+', name), 'Use the non-root OpenClaw user')
     os.umask(0o077)
+    if cmd in ('check', 'prepare'):
+        info = status(name)
+        plan = capture(info)
+        plan['original'] = settings(name)
+        if info['noSandbox']:
+            print('OpenClaw disables sandboxing. Xpra will require the Chrome sandbox; '
+                  'rollback returns to the original OpenClaw setting.')
+        if cmd == 'check':
+            print(f'{name}: compatible launch settings. No changes. '
+                  'Dependencies and sandbox startup not tested.')
+            return
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     stat = ROOT.lstat()
     require(stat.st_uid == os.getuid() and stat.st_mode == 0o40700, 'Unsafe state directory')
@@ -172,15 +196,13 @@ def main():
     if cmd == 'prepare':
         require(not PLAN.exists(), 'Already prepared; stop and forget before changing profiles')
         dependencies()
-        plan = capture(status(name))
-        plan['original'] = settings(name)
         with PLAN.open('x') as file:
             json.dump(plan, file)
         print(f"Prepared {name}: {plan['exe']} with {plan['path']}. No browser or config changes.")
         print('After saving work and stopping this profile, enable will set ' + config_path(name) + ':')
         print(json.dumps(target(plan)))
         return
-    require(opts.profile is None, 'Only prepare takes a profile')
+    require(opts.profile is None, 'Only check and prepare take a profile')
     if cmd in ('enable', 'restore', 'forget', 'start', 'profile'):
         plan = json.loads(PLAN.read_text())
     if cmd == 'profile':
