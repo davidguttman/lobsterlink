@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Build a static LobsterLink viewer from the unmodified xpra-html5 v20 tree.
+set -euo pipefail
+[[ $# == 2 ]] || { echo "Usage: xpra/build-viewer /path/to/xpra-html5-20/html5 NEW_OUTPUT_DIR" >&2; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+src=$(realpath -e "$1")
+# Never silently ship an upstream change that bypasses RTC or logs credentials.
+(cd "$src" && sha256sum --check --quiet <<'SUMS'
+3eb29221541ffb40b92ff5c59a32d97146cbc06f4d67f2ea5f485f1c78cbc398  index.html
+1be583e360739a4978b03f207c05b0369500f7f90bc47adf1279fc02700797bd  js/Protocol.js
+e85a109600836c07a9b2cc6d543c6b43af6d600c8419f7786400c6e2c6068768  js/Client.js
+SUMS
+)
+mkdir -- "$2"
+cd "$2"
+cp -R "$src"/{css,icons,js,favicon.png,../LICENSE} .
+cp "$here"/{viewer.js,rtc.js,../lib/peerjs.min.js} .
+
+sed -i '/background.jpg/d' css/client.css
+# Keep Xpra's renderer/decoder workers. Only the protocol needs to be on
+# the page with the DataChannel. Never replace PeerJS's native WebSocket.
+sed -i 's/new WebSocket(uri, "binary")/LobsterViewer.socket()/' js/Protocol.js
+sed -i '
+  s/new XpraProtocolWorkerHost()/new XpraProtocol()/
+  s/this.protocol.terminate();/this.protocol.terminate?.();/
+  /Utilities.clog("call_do_process_challenge("/d
+' js/Client.js
+
+# Ignore stock query/session settings, password storage and reconnect redirects.
+sed '
+  /<meta charset=/a\    <script src="viewer.js"></script><script src="peerjs.min.js"></script><script src="rtc.js"></script>
+  s/let v = Utilities.getparam(prop);/let v = LobsterViewer.settings[prop];/
+  /\/\/ attach a callback for when client closes/,/^        client.init(ignore_audio_blacklist);/c\        client.callback_close = LobsterViewer.stop;\n        client.reconnect_count = 0;\n        client.init(ignore_audio_blacklist);
+  s/"unload",/"pagehide",/
+  s/function init_page()/function init_page(password)/
+  /client = init_client();/a\        client.passwords = [password];
+  s/client.password_prompt_fn = password_prompt_fn;/client.password_prompt_fn = LobsterViewer.stop;/
+  s/client.keycloak_prompt_fn = keycloak_prompt_fn;/client.keycloak_prompt_fn = LobsterViewer.stop;/
+  s/^        load_default_settings();/        LobsterViewer.start(init_page);/
+' "$src/index.html" > index.html

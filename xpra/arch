@@ -6,7 +6,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 case ${1:-} in
     '') cmd=("$here/host") ;;
     test) cmd=(node "$here/smoke.cjs") ;;
-    *) echo "Usage: xpra/arch [test]" >&2; exit 2 ;;
+    rtc) cmd=(node "$here/relay.cjs") ;;
+    rtc-test) cmd=(node "$here/smoke.cjs" rtc) ;;
+    *) echo "Usage: xpra/arch [test|rtc|rtc-test]" >&2; exit 2 ;;
 esac
 stage=$(mktemp -d /tmp/lobster-deps.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT

@@ -1,11 +1,62 @@
 # Xpra browser handoff experiment
 
-This is a local Linux experiment, not part of the WebRTC extension. It starts
+This is a Linux experiment, separate from the released extension. It starts
 one fresh headed Chromium on a new Xvfb display. Xpra forwards its windows
 (including popups) and keyboard/pointer events. No extension, Chrome debug port,
 or CDP connection to the hosted browser. It cannot adopt an already-running tab.
 
-## Try it
+## WebRTC handoff
+
+Use **only a disposable test VM** with no credentials, sensitive files or
+privileged network access. A fresh Chromium profile is NOT a sandbox for
+the machine. The viewer can navigate to local files and internal services.
+Do not run this on a customer host yet.
+
+1. Install Playwright for the launcher as in Verify below. The browser
+   executable is currently /usr/bin/chromium. Run
+   `NODE_PATH="$deps/node_modules" ./xpra/arch rtc-test` to exercise the
+   whole path offline after package download. Only PeerServer signaling
+   and HTTPS asset delivery are simulated. The two Chromium contexts use
+   real WebRTC, and the test drives the popup and framed field, checks
+   fragment removal and ends sharing.
+2. For a remote trial, build a **separate static site** from the upstream
+   v20 tarball pinned in arch (verify its SHA-256 before extracting):
+   `./xpra/build-viewer /path/to/xpra-html5-20/html5 /new/output/directory`.
+   Serve the entire output including LICENSE on a trusted HTTPS origin
+   without analytics, third-party scripts, redirects or URL rewriting.
+   Do not publish the host scripts, Xpra listener or working directory.
+   This build isn't deployed by the existing client site.
+3. Run `NODE_PATH="$deps/node_modules" VIEWER_URL=https://viewer.example/index.html ./xpra/arch rtc`
+   with the actual static URL. With the Linux dependencies installed and
+   XPRA_HTML set, use `node xpra/relay.cjs` instead of the Arch wrapper.
+   Share the **one printed URL privately**. The recipient needs just a
+   desktop browser, no DNS setup, VPN, extension or separate password.
+   Do not capture the link in logs. The first authenticated viewer wins.
+   An unused invitation expires after five minutes. **End sharing**,
+   viewer disconnect or Ctrl+C ends this run and deletes the profile.
+   This mode does not yet hand a persistent browser back to OpenClaw.
+
+The launcher drives a second, headless Chromium solely as a WebRTC bridge.
+The shared Chromium is still headed and not debugger-controlled. PeerJS
+handles signaling; the random 256-bit invitation key stays in the URL
+fragment and is removed from the address bar on load. Both peers prove
+possession using role-specific HMACs over the host ID and both DTLS
+fingerprints. Only then does the bridge open Xpra's loopback WebSocket
+and send its ephemeral password over the encrypted DataChannel. Ordered
+16 KiB chunks carry Xpra's byte stream; an overflowing queue closes the
+session instead of silently dropping bytes. The static viewer operator
+must be trusted: its JavaScript can read the link. Signaling and ICE
+services can see connection metadata, not the Xpra stream.
+
+**Network limits:** default signaling and ICE settings come from the
+bundled PeerJS. Direct connections require a working ICE path. The two
+bundled TURN names returned no A records in testing; don't count on
+automatic fallback. A forced relay test using a temporary local coturn
+worked, but a live TURN service with short-lived credentials is needed
+for restrictive networks. No internet latency, mobile keyboard, real
+login, CAPTCHA or OpenClaw pause/resume guarantees.
+
+## Local WebSocket mode (no WebRTC)
 
 On Arch with Chromium, curl, tar, OpenSSL, xauth and current pacman databases,
 run `./xpra/arch` from the repo. It temporarily extracts missing Xpra 6.4.x
