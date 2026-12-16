@@ -1,6 +1,6 @@
 # Share the OpenClaw browser you already use (Linux pilot)
 
-For a directly installed OpenClaw Gateway and its managed, sandboxed,
+For a directly installed OpenClaw Gateway and its managed,
 headless Chrome/Chromium. **No Docker browser, extension installation,
 new profile, cookie export or new DNS.** Xpra runs a private Xvfb display
 for this browser only. We do not mirror the host desktop. A separate
@@ -20,12 +20,49 @@ This does not remove Chrome's debugging flag or guarantee site acceptance.
   controls every tab and can reach the user's local files, other logged-in
   sites and internal network.** Local processes can bypass the pause gate.
   The HTTPS viewer origin and private chat/tool history must be trusted.
-* Requires a recent OpenClaw with per-profile headless, attachOnly and
-  conditional config set, Python 3.10+, Node 24+, Playwright 1.64.1,
-  Xpra 6.4.x, Xvfb, xauth, curl, openssl and HTML5 v20. Do **not** run the
-  fresh-VM installer or the Compose stack for this mode. Do not publish
-  ports 14500, 19223 or the original browser port. Check that a system-wide
-  Xpra listener is not enabled. This pilot does not install system packages.
+* Use a recent OpenClaw with per-profile headless, attachOnly and
+  conditional config set. Do **not** run the fresh-VM installer or Compose
+  stack for this mode. Do not publish ports 14500, 19223 or the original
+  browser port. Do not enable a system-wide Xpra listener.
+
+## Read-only compatibility check
+
+From the reviewed pilot checkout while your OpenClaw browser is running:
+
+```sh
+./xpra/existing check --profile openclaw
+```
+
+This checks launch flags and profile ownership without writing a plan or
+testing dependencies. Xpra launches Chrome with its sandbox even if the
+original Gateway uses noSandbox. It drops the unsafe SwiftShader switches.
+If sandbox startup fails, roll back; do not disable the sandbox. Rollback
+returns to the Gateway's previous launch settings.
+
+## Ubuntu 24.04 amd64: private dependencies
+
+```sh
+./xpra/existing-ubuntu install
+```
+
+Requires a non-root account, Node 24+, system Python 3.12, APT/dpkg,
+Ubuntu archive keyring, curl, GPG, OpenSSL, x11-xkb-utils and xkb-data.
+The installer reports missing prerequisites rather than installing them
+globally. It downloads from signed Ubuntu and Xpra repositories into a
+private staging directory, extracts Xpra 6.4.4 and missing dependencies
+without running package scripts and verifies HTML5 v20 and Playwright
+1.64.1 checksums. No sudo, host APT changes, system service, new browser
+or profile. It refuses to replace an existing bundle.
+
+**Use `./xpra/existing-ubuntu` instead of `./xpra/existing` for every
+command below**, including the optional skill symlink. After rollback
+and forget, run `./xpra/existing-ubuntu remove` to remove the bundle at
+`~/.local/share/lobsterlink-existing-ubuntu`. This does not remove
+anything from Chrome. Skip the manual setup.
+
+## Alternative: manual setup
+
+* Requires Python 3.10+, Node 24+, Xpra 6.4.x, Xvfb, xauth, curl and OpenSSL.
 * With Xpra and its OS dependencies already present, stage the JS and
   HTML dependencies once in a new private directory (keep these exports
   for prepare/start). From a reviewed checkout:
@@ -98,6 +135,16 @@ prior settings (removing the override for an implicit profile). Forget
 removes only the saved launch plan. Remove any optional symlink, skill and
 staged dependencies separately. Neither operation deletes browser data or
 undoes browsing activity. Existing v1 links and services are unchanged.
+
+## What has been tested
+
+Ubuntu CI exercises private installation, an existing Chrome profile with
+a persistent test cookie, sandboxing, pause/resume and removal. Separately,
+on a running local OpenClaw 2026.12.9 Gateway, a disposable managed Google
+Chrome profile passed the hosted WebRTC popup and iframe test, OpenClaw
+snapshot after resume and cookie retention through rollback. The Gateway
+settings for that test were applied via its configuration interface.
+Neither test uses customer credentials or establishes CAPTCHA acceptance.
 
 ## Integration test
 
