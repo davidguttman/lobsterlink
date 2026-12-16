@@ -3,10 +3,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LobsterLink handoff</title>
 <style>
-  body { background:#102332;color:#f6fafb;font:18px/1.5 system-ui;margin:0;display:grid;place-items:center;min-height:100vh }
-  main { width:min(28rem,84vw);justify-self:center;padding:1rem 0 }
+  body { background:#102332;color:#f6fafb;font:18px/1.5 system-ui;margin:0;display:grid;place-items:center }
+  main { width:min(28rem,84vw);justify-self:center;min-height:100vh;display:flex;flex-direction:column;justify-content:center;align-items:flex-start }
   strong { color:#73e3d0;letter-spacing:.12em;font-size:.85rem }
-  h1 { line-height:1.1 }
+  h1 { line-height:1.1;margin-bottom:0 }
   button { font:inherit;border:0;padding:.7rem 1rem;border-radius:.5rem }
   button { background:#73e3d0;color:#102332;font-weight:700;cursor:pointer }
 </style>
@@ -28,6 +28,13 @@
     });
   } else {
     let popup;
+    const footer = document.createElement("footer");
+    footer.style.height = "120vh";
+    footer.textContent = "Scroll back up to open the test sign-in.";
+    document.body.append(footer);
+    addEventListener("scroll", () => {
+      if (document.querySelector("button")) document.title = scrollY > 80 ? "Scrolled down" : "LobsterLink handoff";
+    });
     document.querySelector('button').onclick = () => {
       popup = window.open('#verify', 'verify', 'popup,width=510,height=450');
     };

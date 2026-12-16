@@ -8,14 +8,16 @@ const LobsterViewer = (() => {
   ].map(name => [name, 'false']));
 
   let leave, stream, stopped = false;
-  function stop() {
+  function stop(reason) {
     if (stopped) return;
     stopped = true;
     leave?.();
     if (client?.protocol) client.close();
     const status = document.createElement('p');
     status.id = 'll-status';
-    status.textContent = 'Sharing ended. Ask for a new link to reconnect.';
+    const message = typeof reason === 'string' ? reason :
+      stream ? 'Sharing ended' : 'Could not connect';
+    status.textContent = message + '. Ask for a new link to reconnect.';
     status.style.cssText = 'padding:2rem;font:18px system-ui;color:#fff;background:#172337';
     document.body.replaceChildren(status);
   }
@@ -32,6 +34,8 @@ const LobsterViewer = (() => {
   }
 
   function start(initPage) {
+    const mobile = navigator.maxTouchPoints > 0 && Math.min(innerWidth, innerHeight) < 800;
+    if (mobile) settings.keyboard = 'false';
     const button = document.createElement('button');
     button.id = 'll-end';
     button.textContent = 'End sharing';
@@ -39,7 +43,8 @@ const LobsterViewer = (() => {
     button.onclick = stop;
     document.body.append(button);
     window.addEventListener('pagehide', stop, { once: true });
-    if (!fragment || !window.isSecureContext) return stop();
+    if (!fragment) return stop('Missing invitation');
+    if (!window.isSecureContext) return stop('Secure connection required');
 
     try {
       leave = LL.join({
@@ -57,6 +62,7 @@ const LobsterViewer = (() => {
             if (!/^[a-f0-9]{64}$/.test(password)) return stop();
             try {
               initPage(password); // synchronously installs socket().ondata
+              if (mobile) installMobileControls(button);
               password = '';
               if (!stopped && take < data.length) channel.ondata(data.subarray(take));
             } catch (error) {

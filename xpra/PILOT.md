@@ -63,7 +63,7 @@ production login until a separate security and isolation review.
 
 The pilot uses https://lobsterlink-v2-pilot.onrender.com/index.html on a
 separate static origin. No customer DNS, port forwarding, or change to the
-v1 Render service. No invite means **Sharing ended**. The launcher accepts a
+v1 Render service. No invite means **Missing invitation**. The launcher accepts a
 trusted HTTPS `VIEWER_URL` override at **start**, not share. Whoever can
 deploy that origin can read invitations and control sessions. Do not set
 this from chat or a user-provided webpage.
@@ -71,7 +71,7 @@ this from chat or a user-provided webpage.
 The pilot site is a manual deploy of the viewer from `xpra-handoff`.
 Publish only the output of `xpra/build-viewer` with the verified v20 tarball
 (see `xpra/arch`), never the repo. After a viewer change verify the public
-`rtc.js` and `viewer.js` hashes and run a private synthetic handoff before
+`rtc.js`, `mobile.js` and `viewer.js` hashes and run a private synthetic handoff before
 distributing new launchers. Keep this origin under operator control while
 hosts reference it; migrate those hosts before retiring the site.
 

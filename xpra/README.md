@@ -23,6 +23,9 @@ Do not run this on a customer host yet.
    and HTTPS asset delivery are simulated. The two Chromium contexts use
    real WebRTC, and the test drives the popup and framed field, checks
    fragment removal and ends sharing.
+   Use `mobile-test` instead of `rtc-test` to exercise phone-sized swipes, taps,
+   and committed text input. On phones swipe vertically to scroll, tap a field,
+   then tap **Keyboard** to type. This does not test a physical phone keyboard.
 2. For a remote trial, build a **separate static site** from the upstream
    v20 tarball pinned in arch (verify its SHA-256 before extracting):
    `./xpra/build-viewer /path/to/xpra-html5-20/html5 /new/output/directory`.

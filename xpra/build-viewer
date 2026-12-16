@@ -14,7 +14,7 @@ SUMS
 mkdir -- "$2"
 cd "$2"
 cp -R "$src"/{css,icons,js,favicon.png,../LICENSE} .
-cp "$here"/{viewer.js,rtc.js,../lib/peerjs.min.js} .
+cp "$here"/{viewer.js,mobile.js,rtc.js,../lib/peerjs.min.js} .
 
 sed -i '/background.jpg/d' css/client.css
 # Keep Xpra's renderer/decoder workers. Only the protocol needs to be on
@@ -28,7 +28,7 @@ sed -i '
 
 # Ignore stock query/session settings, password storage and reconnect redirects.
 sed '
-  /<meta charset=/a\    <script src="viewer.js"></script><script src="peerjs.min.js"></script><script src="rtc.js"></script>
+  /<meta charset=/a\    <script src="mobile.js"></script><script src="viewer.js"></script><script src="peerjs.min.js"></script><script src="rtc.js"></script>
   s/let v = Utilities.getparam(prop);/let v = LobsterViewer.settings[prop];/
   /\/\/ attach a callback for when client closes/,/^        client.init(ignore_audio_blacklist);/c\        client.callback_close = LobsterViewer.stop;\n        client.reconnect_count = 0;\n        client.init(ignore_audio_blacklist);
   s/"unload",/"pagehide",/

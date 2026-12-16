@@ -27,6 +27,40 @@ async function handoff(desktop) {
   console.log('Enter to parent confirmation title (ms):', Date.now() - submit);
 }
 
+// Emulate touches on the viewer only. The title changes inside the shared
+// Chromium, proving we scrolled the remote page and not the local viewport.
+async function mobileHandoff(page) {
+  await title(page, 'LobsterLink handoff');
+  await page.waitForTimeout(1600);
+  const touch = await page.context().newCDPSession(page);
+  async function swipe(from, to) {
+    for (let i = 0; i <= 10; i++) {
+      await touch.send('Input.dispatchTouchEvent', {
+        type: i ? 'touchMove' : 'touchStart',
+        touchPoints: [{x:170, y:from+(to-from)*i/10}]
+      });
+      await page.waitForTimeout(25);
+    }
+    await touch.send('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
+  }
+  await swipe(585, 300);
+  await page.waitForTimeout(500);
+  await title(page, 'Scrolled down');
+  await swipe(250, 650);
+  await title(page, 'LobsterLink handoff');
+  await page.waitForTimeout(500);
+  await page.touchscreen.tap(95,510);
+  await page.waitForTimeout(950);
+  await title(page, 'Verify handoff');
+  await page.touchscreen.tap(110,290);
+  await page.locator('#ll-type').tap();
+  await page.keyboard.insertText('lobster');
+  await page.waitForTimeout(400);
+  await page.locator('#ll-enter').tap();
+  await title(page, 'Handoff complete');
+  console.log('Phone swipe down/up, popup tap, IME input and Enter passed');
+}
+
 async function direct({ browser, url, password }) {
   async function connect(secret, mobile = false) {
     const page = await browser.newPage({
@@ -86,7 +120,11 @@ async function rtc(host) {
   try {
     execFileSync(path.join(__dirname, 'build-viewer'), [process.env.XPRA_HTML, root]);
     const { fragment, ended } = await relay(host, signaling);
-    const page = await host.browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const mobile = process.argv[2] === 'mobile';
+    const page = await host.browser.newPage(mobile ? {
+      viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
+    } : { viewport: { width: 1280, height: 800 } });
     page.setDefaultTimeout(12000);
     await page.route('**/*', route => {
       const url = new URL(route.request().url());
@@ -97,7 +135,7 @@ async function rtc(host) {
     await page.routeWebSocket('**/*', () => { throw Error('Unexpected viewer socket'); });
     await page.addInitScript(options => { window.LL_PEER_OPTIONS = options; }, await signaling(page));
     await page.goto('https://viewer.invalid/index.html' + fragment);
-    await handoff(page);
+    await (mobile ? mobileHandoff(page) : handoff(page));
     assert.equal(new URL(page.url()).hash, '');
     await page.locator('#ll-end').click();
     await page.locator('canvas').first().waitFor({ state: 'detached' });
@@ -108,7 +146,7 @@ async function rtc(host) {
   }
 }
 
-withHost(process.argv[2] === 'rtc' ? rtc : direct).catch(error => {
+withHost(['rtc', 'mobile'].includes(process.argv[2]) ? rtc : direct).catch(error => {
   console.error(error);
   process.exitCode = 1;
 });

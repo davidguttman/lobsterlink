@@ -8,7 +8,8 @@ case ${1:-} in
     test) cmd=(node "$here/smoke.cjs") ;;
     rtc) cmd=(node "$here/relay.cjs") ;;
     rtc-test) cmd=(node "$here/smoke.cjs" rtc) ;;
-    *) echo "Usage: xpra/arch [test|rtc|rtc-test]" >&2; exit 2 ;;
+    mobile-test) cmd=(node "$here/smoke.cjs" mobile) ;;
+    *) echo "Usage: xpra/arch [test|rtc|rtc-test|mobile-test]" >&2; exit 2 ;;
 esac
 stage=$(mktemp -d /tmp/lobster-deps.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
