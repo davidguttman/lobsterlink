@@ -13,6 +13,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 IP = '127.0.0.1'
 GATE, BACKEND = 19222, 19223
+SHARE_LIMIT = 20 * 60  # includes invitation time; independent of browser timers
 LAUNCH = ('sudo', '-n', '-u', 'lobsterlink-browser', '/usr/local/lib/lobsterlink/start-browser')
 PIPE = asyncio.subprocess.PIPE
 
@@ -43,10 +44,9 @@ class Gate:
         self.address = address
         self.server = None
         self.connections = set()
+        self.blocked = False
 
     async def open(self):
-        if not await asyncio.to_thread(discovery):
-            raise ValueError('Unexpected CDP endpoint')
         self.server = await asyncio.start_server(self.accept, self.address, GATE)
 
     def accept(self, reader, writer):
@@ -54,10 +54,38 @@ class Gate:
         if not self.server:
             writer.transport.abort()
             return
-        task = asyncio.create_task(self.forward(reader, writer))
+        # Select at accept time: a denied connection can never become a tunnel.
+        handler = self.deny if self.blocked else self.forward
+        task = asyncio.create_task(handler(reader, writer))
         self.connections.add(task)
         task.add_done_callback(self.connections.discard)
         task.add_done_callback(lambda _: writer.transport.abort())
+
+    async def deny(self, reader, writer):
+        # Keep the managed port occupied without exposing any browser state.
+        # OpenClaw probes /json/version before trying a local launch. HTTP up
+        # but no debugger URL means busy, not a failed launch + cooldown.
+        try:
+            headers = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), 2)
+            if headers.startswith((b'GET /json/version HTTP/', b'GET /json/version/ HTTP/')):
+                status, body = b'200 OK', b'{"Browser":"LobsterLink sharing"}'
+            else:
+                status, body = b'503 Service Unavailable', b'{}'
+            writer.write(b'HTTP/1.1 ' + status + b'\r\nConnection: close\r\n'
+                         b'Cache-Control: no-store\r\nContent-Type: application/json\r\n'
+                         b'Content-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body)
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+            pass
+
+    async def block(self):
+        self.blocked = True
+        active = list(self.connections)
+        for task in active:
+            task.cancel()
+        await asyncio.gather(*active, return_exceptions=True)
 
     async def forward(self, reader, writer):
         tasks = []
@@ -81,9 +109,7 @@ class Gate:
         server, self.server = self.server, None
         if server:
             server.close()
-            for task in self.connections:
-                task.cancel()
-            await asyncio.gather(*self.connections, return_exceptions=True)
+            await self.block()
             await server.wait_closed()
 
 
@@ -115,6 +141,10 @@ class Session:
             with socket.socket() as probe:
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 probe.bind((self.address if port == GATE else IP, port))
+        if self.existing:
+            self.gate = Gate(self.address)
+            self.gate.blocked = True
+            await self.gate.open()
         if self.user:
             if not os.path.isabs(os.environ.get('LL_PROFILE', '')):
                 raise ValueError('Need an absolute LL_PROFILE')
@@ -129,8 +159,6 @@ class Session:
         self.credentials = json.dumps(dict(url=url, password=password)).encode() + b'\n'
         while self.host.returncode is None:
             try:
-                if self.existing:
-                    self.browser_url = await asyncio.to_thread(discovery)
                 await self.resume()
                 return
             except (OSError, http.client.HTTPException):
@@ -138,12 +166,21 @@ class Session:
         raise RuntimeError('Host stopped')
 
     async def resume(self):
-        gate = Gate(self.address)
-        await gate.open()
-        self.gate = gate
+        url = await asyncio.to_thread(discovery)
+        if self.existing:
+            if self.browser_url and self.browser_url != url:
+                raise ValueError('Browser changed during handoff')
+            self.browser_url = url
+            self.gate.blocked = False
+        else:
+            gate = Gate(self.address)
+            await gate.open()
+            self.gate = gate
 
     async def pause(self):
-        if self.gate:
+        if self.existing:
+            await self.gate.block()
+        elif self.gate:
             await self.gate.close()
             self.gate = None
 
@@ -155,6 +192,29 @@ class Session:
                 raise RuntimeError('Relay failed')
             self.worker = None
 
+    async def hand_back(self):
+        # Called under lock. Never open CDP alongside an unconfirmed viewer.
+        # If clean relay shutdown or endpoint identity cannot be established,
+        # retire the whole pilot; normal OpenClaw launch remains configured.
+        try:
+            await self.revoke()
+            await self.resume()
+        except Exception:
+            self.stopping.set()
+            raise
+
+    async def watch_share(self, worker):
+        try:
+            await asyncio.wait_for(worker.wait(), SHARE_LIMIT)
+        except asyncio.TimeoutError:
+            pass
+        async with self.lock:
+            if self.worker is worker and not self.stopping.is_set():
+                try:
+                    await self.hand_back()
+                except Exception:
+                    self.stopping.set()
+
     async def share(self):
         await self.pause()
         self.worker = await spawn(self.node, HERE / 'control.cjs', '_relay')
@@ -162,6 +222,8 @@ class Session:
         link = (await asyncio.wait_for(self.worker.stdout.readline(), 40)).decode().strip()
         if not re.fullmatch(r'https://[^\s#]+#xpra=[\w-]{1,128}&key=[0-9a-f]{64}(?:&turn=[A-Za-z0-9_-]+)?', link):
             raise ValueError('Relay failed')
+        if self.existing:
+            self.watcher = asyncio.create_task(self.watch_share(self.worker))
         return link
 
     async def command(self, cmd):
@@ -170,6 +232,22 @@ class Session:
         if cmd == 'stop':
             self.stopping.set()
             return 'stopped'
+        if self.existing:
+            if cmd == 'share':
+                if self.worker:
+                    return 'error: already sharing'
+                try:
+                    return await self.share()
+                except Exception:
+                    await self.hand_back()
+                    return 'error: invitation failed; automation restored'
+            if cmd == 'revoke' and self.worker:
+                await self.hand_back()
+            elif cmd == 'resume' and self.worker:
+                return 'error: revoke sharing before resume'
+            elif cmd not in ('resume', 'revoke', 'status'):
+                return 'error: unknown command'
+            return 'sharing' if self.worker else 'agent'
         if self.worker and self.worker.returncode is not None:
             if self.worker.returncode:
                 return 'error: relay failed; gate closed, stop required'
@@ -197,10 +275,14 @@ class Session:
                 try:
                     result = await self.command(cmd)
                 except Exception:
-                    await self.pause()
-                    if self.worker:
-                        self.worker.stdin.close()
-                    result = 'error: operation failed; gate closed, check status'
+                    if self.existing:
+                        self.stopping.set()
+                        result = 'error: retiring pilot; check status'
+                    else:
+                        await self.pause()
+                        if self.worker:
+                            self.worker.stdin.close()
+                        result = 'error: operation failed; gate closed, check status'
             if cmd == 'stop':
                 await self.finished.wait()
             writer.write((result + '\n').encode())
@@ -211,7 +293,8 @@ class Session:
     async def shutdown(self):
         self.stopping.set()
         async with self.lock:
-            await self.pause()
+            if self.gate:
+                await self.gate.close()
             try:
                 await self.revoke()
             except Exception:

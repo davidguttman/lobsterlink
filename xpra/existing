@@ -143,25 +143,28 @@ def target(plan):
     return dict(plan['original'] or {}, cdpPort=plan['port'], attachOnly=True, headless=False)
 
 
-def configure(plan, enable):
+def restore_legacy(plan):
+    # Only older pilots changed Gateway config. Keep their rollback path.
     name = plan['name']
     info = status(name)
     require(info['cdpPort'] == plan['port'] and not info['running'] and not info['pid']
             and not os.path.lexists(Path(plan['path']) / 'SingletonLock'),
             'Stop this browser cleanly before changing settings')
-    before, after = plan['original'], target(plan)
-    if not enable:
-        before, after = after, before
-    require(settings(name) == before, 'Profile settings changed; refusing to overwrite them')
+    current = settings(name)
+    before, after = target(plan), plan['original']
+    if current == after:
+        print('Original settings already in place.')
+        return
+    require('managed' not in plan and current == before,
+            'Profile settings changed; refusing to overwrite them')
     key = config_path(name)
     if after is None:
         # The CLI has no conditional unset. Only remove our exact, previously
         # implicit profile, under operator-exclusive configuration access.
         command = ['unset', key]
     else:
-        expectation = (['--expect-current-absent'] if before is None else
-                       ['--expect-current-json', json.dumps(before)])
-        command = ['set', key, json.dumps(after), '--strict-json', *expectation]
+        command = ['set', key, json.dumps(after), '--strict-json',
+                   '--expect-current-json', json.dumps(before)]
     subprocess.run(['openclaw', 'config', *command], check=True, timeout=90)
     require(settings(name) == after, 'Check the profile settings before continuing')
     print('Profile settings verified. Follow any CLI reload instructions.')
@@ -169,7 +172,7 @@ def configure(plan, enable):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices='check prepare enable start profile status share revoke resume stop restore forget'.split())
+    parser.add_argument('command', choices='check prepare start profile status share revoke resume stop restore forget'.split())
     parser.add_argument('--profile', help='managed profile for check or prepare')
     opts = parser.parse_args()
     cmd, name = opts.command, opts.profile or 'openclaw'
@@ -179,6 +182,7 @@ def main():
         info = status(name)
         plan = capture(info)
         plan['original'] = settings(name)
+        plan['managed'] = True
         if info['noSandbox']:
             print('OpenClaw disables sandboxing. Xpra will require the Chrome sandbox; '
                   'rollback returns to the original OpenClaw setting.')
@@ -199,24 +203,22 @@ def main():
         with PLAN.open('x') as file:
             json.dump(plan, file)
         print(f"Prepared {name}: {plan['exe']} with {plan['path']}. No browser or config changes.")
-        print('After saving work and stopping this profile, enable will set ' + config_path(name) + ':')
-        print(json.dumps(target(plan)))
+        print('Save work and stop this profile before start. OpenClaw keeps its launch settings.')
         return
     require(opts.profile is None, 'Only check and prepare take a profile')
-    if cmd in ('enable', 'restore', 'forget', 'start', 'profile'):
+    if cmd in ('restore', 'forget', 'start', 'profile'):
         plan = json.loads(PLAN.read_text())
     if cmd == 'profile':
         print(plan['name'])
         return
-    if cmd in ('enable', 'restore'):
-        if cmd == 'enable':
-            dependencies()
-        configure(plan, cmd == 'enable')
+    if cmd == 'restore':
+        restore_legacy(plan)
         return
     if cmd == 'forget':
         require(subprocess.check_output(cli + ['status'], env=env).strip() == b'stopped',
                 'Stop the session first')
-        require(settings(plan['name']) == plan['original'], 'Restore profile settings first')
+        if not plan.get('managed'):
+            require(settings(plan['name']) == plan['original'], 'Restore legacy profile settings first')
         PLAN.unlink()
         print('Removed launch plan only. Browser data untouched.')
         return
@@ -226,10 +228,11 @@ def main():
         require(identity(plan['name'], path, exe) == plan['stamp'],
                 'Profile or binary changed; re-prepare from OpenClaw')
         info = status(plan['name'])
-        require(info['cdpPort'] == plan['port'] and info['attachOnly'] and not info['headless']
-                and not info['running'] and not info['pid'], 'Expected the stopped, attach-only profile')
+        require(info['cdpPort'] == plan['port'] and not info['attachOnly'] and info['headless']
+                and not info['running'] and not info['pid'],
+                'Expected stopped managed headless profile; restore any legacy override first')
         require(not os.path.lexists(path / 'SingletonLock'), 'Profile locked; never remove its lock')
-        require(settings(plan['name']) == target(plan), 'Unexpected profile configuration')
+        require(settings(plan['name']) == plan['original'], 'Unexpected profile configuration')
         env.update(LL_PROFILE=str(path), LL_CHROME=str(exe), LL_EXISTING_GATE=str(plan['port']),
                    LL_EXISTING_ARGS='\n'.join(plan['args']))
         cli += [cmd, '--user']

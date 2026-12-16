@@ -58,14 +58,28 @@ const assert = require('node:assert/strict');
 JS
 endpoint="http://127.0.0.1:$LL_EXISTING_GATE/json/version"
 original=$(curl -qfsS "$endpoint")
-[[ $(./existing-ubuntu revoke) == paused ]]
-if curl -qfs "$endpoint" >/dev/null; then exit 1; fi
-[[ $(./existing-ubuntu resume) == agent ]]
+[[ $(./existing-ubuntu revoke) == agent ]]
 [[ $(curl -qfsS "$endpoint") == "$original" ]]
-[[ $(./existing-ubuntu stop) == stopped ]]
+echo 'Close all windows and verify the managed browser port is released'
+node <<'JS'
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.connectOverCDP('http://127.0.0.1:' + process.env.LL_EXISTING_GATE);
+  for (const page of browser.contexts()[0].pages()) await page.close();
+  await browser.close();
+})();
+JS
+for i in {1..50}; do
+    if [[ $(./existing-ubuntu status) == stopped ]]; then break; fi
+    sleep .2
+done
+[[ $(./existing-ubuntu status) == stopped ]]
 ./existing-ubuntu remove
 [[ ! -e $bundle && -f "$LL_PROFILE/Local State" && ! -L "$LL_PROFILE/SingletonLock" ]]
 for port in "$LL_EXISTING_GATE" 19223 14500; do
     if (: > /dev/tcp/127.0.0.1/"$port") 2>/dev/null; then exit 1; fi
 done
+echo 'Exercise automatic hand-back with real Chrome and a local fake relay'
+/usr/bin/python3 -B control_test.py -v
+/usr/bin/python3 -B existing_test.py -v
 echo 'Private runtime smoke test passed'

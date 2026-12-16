@@ -17,7 +17,7 @@ case ${1:-} in
     remove)
         [[ $# == 1 ]] || die 'Unexpected argument'
         verify
-        [[ ! -e $HOME/.local/state/lobsterlink-existing/browser.json ]] || die 'Stop, restore and forget before removing'
+        [[ ! -e $HOME/.local/state/lobsterlink-existing/browser.json ]] || die 'Stop and forget before removing'
         [[ $("$here/existing" status) == stopped ]] || die 'Stop the session before removing'
         rm -r -- "$bundle"
         echo 'Removed private runtime only.'

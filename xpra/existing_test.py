@@ -45,6 +45,24 @@ class ExistingProfileTest(unittest.TestCase):
         self.assertEqual(cli['target'](plan), dict(original, attachOnly=True, headless=False))
         self.assertEqual(plan['original'], original)
 
+    def test_restore_only_reverts_exact_legacy_override(self):
+        plan = dict(name='trial', port=18800, original=None, path='/not-a-profile')
+        stopped = dict(cdpPort=18800, running=False, pid=None)
+        override = cli['target'](plan)
+        with patch.dict(cli['restore_legacy'].__globals__, status=lambda name: stopped), \
+                patch('subprocess.run') as write, contextlib.redirect_stdout(io.StringIO()):
+            for saved, current in [(dict(plan, managed=True), override),
+                                   (plan, dict(override, color='#bb402a'))]:
+                with patch.dict(cli['restore_legacy'].__globals__, settings=lambda name: current):
+                    with self.assertRaisesRegex(ValueError, 'refusing to overwrite'):
+                        cli['restore_legacy'](saved)
+            write.assert_not_called()
+            responses = iter([override, None])
+            with patch.dict(cli['restore_legacy'].__globals__, settings=lambda name: next(responses)):
+                cli['restore_legacy'](plan)
+            write.assert_called_once_with(
+                ['openclaw', 'config', 'unset', 'browser.profiles.trial'], check=True, timeout=90)
+
     def test_check_never_creates_state_or_displays_args(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'untouched'

@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 IP = '127.0.0.1'
 GATE = (IP, 19222)
 HOST = """#!/usr/bin/python3
-import os, subprocess, sys
+import os, select, subprocess, sys
 assert os.environ['LL_STOP_ON_EOF'] == '1'
 chrome = subprocess.Popen([os.environ['LL_CHROME'], '--headless', '--no-first-run',
     '--disable-background-networking', '--user-data-dir=' + os.environ['LL_PROFILE'],
@@ -28,7 +28,8 @@ chrome = subprocess.Popen([os.environ['LL_CHROME'], '--headless', '--no-first-ru
 try:
     print('Viewer: http://127.0.0.1:14500/')
     print('Password: ' + 'b' * 64, flush=True)
-    sys.stdin.read()
+    while chrome.poll() is None and not select.select([sys.stdin], [], [], .05)[0]:
+        pass
 finally:
     chrome.terminate()
     chrome.wait()
@@ -36,24 +37,35 @@ finally:
 RELAY = """
 exports.relay = async ({ browser, url, password }) => {
   if (!browser || password !== 'b'.repeat(64) || url !== 'http://127.0.0.1:14500/') throw Error();
-  // Gate must already be inaccessible by the time a relay starts.
-  await new Promise((resolve, reject) => {
-    const client = require('node:net').connect(19222, '127.0.0.1', reject);
-    client.on('error', resolve);
-  });
+  // CDP must already be inaccessible by the time a relay starts.
+  if (process.env.LL_EXISTING_GATE) {
+    const tabs = await fetch('http://127.0.0.1:19222/json/list').catch(() => null);
+    if (tabs?.ok) throw Error('Agent still connected');
+  } else {
+    await new Promise((resolve, reject) => {
+      const client = require('node:net').connect(19222, '127.0.0.1', reject);
+      client.on('error', resolve);
+    });
+  }
   const fs = require('node:fs');
   if (fs.existsSync('fail')) throw Error(password);
   const suffix = fs.existsSync('turn') ? '&turn=e30' : '';
   return { fragment: '#xpra=test&key=' + 'a'.repeat(64) + suffix, ended: new Promise(resolve => {
     const id = setInterval(() => {
-      if (fs.existsSync('disconnect')) { clearInterval(id); resolve(); }
+      if (fs.existsSync('disconnect') || fs.existsSync('expire')) {
+        clearInterval(id);
+        resolve(fs.existsSync('expire') ? 'Invitation expired' : 'Session closed');
+      }
     }, 20).unref();
   }) };
 };
 """
 
 
-class ControlTest(unittest.TestCase):
+class ControllerCase(unittest.TestCase):
+    existing = False
+    short_lease = False
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory(dir='/tmp')
         self.addCleanup(directory.cleanup)
@@ -71,6 +83,14 @@ class ControlTest(unittest.TestCase):
                         LL_PROFILE=str(self.root / 'profile'),
                         LL_CHROME=os.environ.get('LL_CHROME', '/usr/bin/google-chrome-stable'))
         self.env.pop('VIEWER_URL', None)
+        self.env.pop('LL_EXISTING_GATE', None)
+        if self.existing:
+            self.env['LL_EXISTING_GATE'] = str(GATE[1])
+        if self.short_lease:
+            controller = self.root / 'control.py'
+            source = controller.read_text()
+            self.assertIn('SHARE_LIMIT = 20 * 60', source)
+            controller.write_text(source.replace('SHARE_LIMIT = 20 * 60', 'SHARE_LIMIT = 1'))
         self.assertEqual(self.cli('start', '--user'), 'agent')
         self.addCleanup(self.cli, 'stop')
 
@@ -84,16 +104,28 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(proc.returncode, int(error), proc.stderr)
         return proc.stdout.strip()
 
-    def endpoint(self):
+    def get(self, path, headers=None):
         conn = http.client.HTTPConnection(*GATE, timeout=3)
         try:
-            conn.request('GET', '/json/version')
-            url = json.loads(conn.getresponse().read())['webSocketDebuggerUrl']
-            self.assertTrue(url.startswith('ws://127.0.0.1:19222/devtools/browser/'))
-            return url
+            conn.connect()  # Existing mode must reserve the agent port even while sharing.
+            try:
+                conn.request('GET', path, headers=headers or {})
+                response = conn.getresponse()
+                return response.status, response.read()
+            except (ConnectionResetError, BrokenPipeError):
+                return None, b''
         finally:
             conn.close()
 
+    def endpoint(self):
+        status, body = self.get('/json/version')
+        self.assertEqual(status, 200)
+        url = json.loads(body)['webSocketDebuggerUrl']
+        self.assertTrue(url.startswith('ws://127.0.0.1:19222/devtools/browser/'))
+        return url
+
+
+class ControlTest(ControllerCase):
     def blocked(self):
         with self.assertRaises(ConnectionRefusedError):
             socket.create_connection(GATE, timeout=1).close()
@@ -147,6 +179,74 @@ class ControlTest(unittest.TestCase):
         self.blocked()
         self.assertEqual(self.cli('status'), 'stopped')
         self.assertEqual(self.cli('start', '--user'), 'agent')
+
+
+class ExistingCase(ControllerCase):
+    existing = True
+
+    def guarded(self, original):
+        for version_path in ('/json/version', '/json/version/'):
+            status, body = self.get(version_path)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body), {'Browser': 'LobsterLink sharing'})
+        self.assertNotIn(b'webSocketDebuggerUrl', body)
+        self.assertNotEqual(self.get('/json/list')[0], 200)
+        # Deny direct use of a previously discovered debugger URL too.
+        status, _ = self.get(original.split(':19222')[1], {
+            'Connection': 'Upgrade', 'Upgrade': 'websocket', 'Sec-WebSocket-Version': '13',
+            'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+        })
+        self.assertNotEqual(status, 101)
+
+    def recovered(self, original):
+        # No IPC calls until Chrome itself answers. A status-triggered recovery
+        # would strand unattended automation overnight.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            status, body = self.get('/json/version')
+            if status == 200 and b'webSocketDebuggerUrl' in body:
+                break
+            time.sleep(.05)
+        self.assertEqual(self.endpoint(), original)
+        self.assertEqual(self.cli('status'), 'agent')
+
+
+class ExistingControlTest(ExistingCase):
+    def test_disconnect_and_expiry(self):
+        original = self.endpoint()
+        for event in ('disconnect', 'expire'):
+            with self.subTest(event=event):
+                self.cli('share')
+                self.guarded(original)
+                (self.root / event).touch()
+                self.recovered(original)
+                (self.root / event).unlink()
+
+    def test_failed_invitation_and_repeated_revoke(self):
+        original = self.endpoint()
+        (self.root / 'fail').touch()
+        self.cli('share', error=True)
+        self.recovered(original)
+        (self.root / 'fail').unlink()
+        self.cli('share')
+        self.assertEqual(self.cli('revoke'), 'agent')
+        self.cli('share')
+        self.cli('resume', error=True)
+        self.assertEqual(self.cli('status'), 'sharing')
+        self.guarded(original)  # The previous worker's exit cannot reopen this share.
+        self.assertEqual(self.cli('revoke'), 'agent')
+        self.assertEqual(self.cli('revoke'), 'agent')
+        self.recovered(original)
+
+
+class ExistingLeaseTest(ExistingCase):
+    short_lease = True
+
+    def test_stalled_relay(self):
+        original = self.endpoint()
+        self.cli('share')
+        self.guarded(original)
+        self.recovered(original)  # No relay end signal or manual revoke.
 
 
 if __name__ == '__main__':

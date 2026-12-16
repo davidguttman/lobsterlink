@@ -6,9 +6,10 @@ new profile, cookie export or new DNS.** Xpra runs a private Xvfb display
 for this browser only. We do not mirror the host desktop. A separate
 temporary Chromium process transports WebRTC, never the user's profile.
 
-Plan one clean Chrome restart to change display mode. Save work first:
+OpenClaw keeps its original managed launch settings. No config edits or
+Gateway restart. Plan one clean Chrome restart to change display mode. Save work first:
 in-memory state, open tabs and session-only logins may not survive a
-restart. Subsequent handoffs do not restart Chrome. Persistent cookies,
+restart. Handoffs during that Xpra session do not restart Chrome. Persistent cookies,
 extensions and preferences stay in the original user-data directory.
 This does not remove Chrome's debugging flag or guarantee site acceptance.
 
@@ -20,8 +21,7 @@ This does not remove Chrome's debugging flag or guarantee site acceptance.
   controls every tab and can reach the user's local files, other logged-in
   sites and internal network.** Local processes can bypass the pause gate.
   The HTTPS viewer origin and private chat/tool history must be trusted.
-* Use a recent OpenClaw with per-profile headless, attachOnly and
-  conditional config set. Do **not** run the fresh-VM installer or Compose
+* Use a recent OpenClaw with a locally managed headless profile. Do **not** run the fresh-VM installer or Compose
   stack for this mode. Do not publish ports 14500, 19223 or the original
   browser port. Do not enable a system-wide Xpra listener.
 
@@ -77,17 +77,15 @@ anything from Chrome. Skip the manual setup.
   export NODE_PATH="$deps/node_modules" XPRA_HTML="$deps/xpra-html5-20/html5"
   ```
 
-## One-time switch
+## Start a shareable browser session
 
 Run in a maintenance window with the existing browser running. Substitute
-the correct managed profile name in both commands if not `openclaw`.
+the correct managed profile name in all commands if not `openclaw`.
 
 ```sh
 ./xpra/existing prepare --profile openclaw
 # Inspect the detected binary, directory and proposed settings. Save work.
 openclaw browser --browser-profile openclaw stop
-./xpra/existing enable
-# Follow any reload instruction from the CLI before continuing.
 ./xpra/existing start
 openclaw browser --browser-profile openclaw tabs
 ```
@@ -95,22 +93,37 @@ openclaw browser --browser-profile openclaw tabs
 Prepare only writes a private launch plan under
 `~/.local/state/lobsterlink-existing`. It checks the running PID, Linux
 profile lock, binary, command line and port; unsupported launch flags or
-profiles are refused. Enable changes only the named profile: same port,
-headed mode, attach-only. LobsterLink now starts Chrome, not OpenClaw.
-The same profile name and browser tool still work. If the machine reboots,
-run `./xpra/existing start` again. There is no auto-start service. A changed
-binary or profile identity requires rollback and a new prepare. Never
-delete Chrome's lock or create a replacement profile to force startup.
+profiles are refused. **Do not set attachOnly.** OpenClaw connects to the
+running browser on its usual loopback port. If Chrome exits (including on
+last tab close), Xpra stops or the controller dies, the next OpenClaw
+open/start can launch Chrome normally without LobsterLink. No startup
+service is needed. A stopped pilot is not a stopped automation service.
+
+To share again after fallback or reboot, save work, stop the managed
+headless browser and repeat `./xpra/existing start` with the same plan.
+If the config, profile or binary changed, forget the old plan and prepare
+again from a running managed browser. Never remove a browser lock by hand.
+While Xpra owns Chrome, use **existing stop**, not OpenClaw stop or reset:
+OpenClaw does not own that process. If a managed stop was refused, retry
+that stop after the pilot fully exits before starting normally.
 
 ## Handoff
 
-With other work paused, run `./xpra/existing share` privately. Send the
-whole URL only to the verified owner. The existing browser port closes
-and drops active agent connections. The human opens the live pilot viewer,
-completes the step and clicks **End sharing**. Check `./xpra/existing status`
-for `paused`. Use `./xpra/existing revoke` to cancel. Only after explicit
-hand-back run `./xpra/existing resume` and inspect the same tab. See
-[TURN](TURN.md) for relay settings. Never restart to bypass a pause.
+Pause other work. Tell the human that **automation access returns
+automatically** when the session ends. Run `./xpra/existing share`
+privately. Send the complete URL only to the verified owner. The controller
+disconnects existing agent clients and keeps the port reserved without a
+debugger URL or tab access. The invitation expires unused in five minutes.
+Click **End sharing** to return control, or run `./xpra/existing revoke`
+to cancel. Disconnect, expiration and failed invitations also return
+access; a supervisor limits each share to 20 minutes from issuance, even
+if the viewer stalls. No status polling or resume command required.
+
+Check `./xpra/existing status` for `agent` before using the shared browser.
+If clean relay shutdown or browser identity cannot be verified, the pilot
+stops instead of allowing simultaneous access. Check the original profile
+before continuing. Restoring access does **not** prove that a login or
+other task succeeded. See [TURN](TURN.md) for relay settings.
 
 Optional: expose the absolute path to `xpra/existing` as
 `lobsterlink-existing` on the agent's PATH (a symlink is fine), and copy
@@ -119,27 +132,29 @@ workspace skill directory of that name. Do not install the fresh-browser skill.
 
 ## Rollback
 
-After hand-back, stop only the owned session. If start failed and status
-is already stopped, skip stop. If enable never ran, skip restore.
+After hand-back, save work and stop only the owned session. Skip stop if
+the pilot is already stopped.
 
 ```sh
 ./xpra/existing stop
-./xpra/existing restore
-# Follow CLI reload instructions, verify the original profile, then:
 openclaw browser --browser-profile openclaw start
 ./xpra/existing forget
 ```
 
-Restore refuses conflicting edits and reverts the selected profile to its
-prior settings (removing the override for an implicit profile). Forget
-removes only the saved launch plan. Remove any optional symlink, skill and
-staged dependencies separately. Neither operation deletes browser data or
-undoes browsing activity. Existing v1 links and services are unchanged.
+**Upgrading an older pilot:** If you previously ran `existing enable`, stop
+the old pilot and run `./xpra/existing restore` **before** starting the
+managed browser. Follow CLI reload instructions. Restore only rolls back
+the exact legacy override using the original private plan. Do not forget
+that plan until the original settings are restored.
+
+Forget removes only the saved launch plan. Remove any optional symlink,
+skill and staged dependencies separately. No browser data is deleted or
+browsing activity undone. Existing v1 links and services are unchanged.
 
 ## What has been tested
 
 Ubuntu CI exercises private installation, an existing Chrome profile with
-a persistent test cookie, sandboxing, pause/resume and removal. Separately,
+a persistent test cookie, sandboxing, last-window exit and removal. Separately,
 on a running local OpenClaw 2026.12.9 Gateway, a disposable managed Google
 Chrome profile passed the hosted WebRTC popup and iframe test, OpenClaw
 snapshot after resume and cookie retention through rollback. The Gateway
@@ -159,4 +174,7 @@ testfile="$PWD/xpra/existing-test.mjs"
 Export OC_SOURCE and optionally LL_EXPLICIT=1 (authored profile) or
 LL_LIVE=1 (public signaling and deployed HTTPS viewer). The harness uses
 a temporary home/config, OpenClaw's actual config CLI, Chrome launcher
-and in-process browser routes, not a running production Gateway.
+and in-process browser routes, not a running production Gateway. It checks
+that a normal tab open relaunches headless Chrome after the last window
+closes, without config edits. Use LL_CRASH=1 to test abrupt loss of the
+disposable Python controller instead. Run these cases sequentially.
