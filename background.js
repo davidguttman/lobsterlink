@@ -2012,8 +2012,7 @@ async function handleInputEvent(evt) {
   //   clipboard              → page-agent (DOM access for selection text / text
   //                            insertion into editables; no CDP equivalent here).
   if (hostState.debuggerAttached && evt.type === 'mouse') {
-    dispatchMouseEvent(tabId, evt);
-    return;
+    return routeMouseEvent(tabId, evt);
   }
   if (hostState.debuggerAttached && evt.type === 'key') {
     dispatchKeyEvent(tabId, evt);
@@ -2045,6 +2044,76 @@ async function handleInputEvent(evt) {
     });
     scheduleDebuggerRecovery(DEBUGGER_REATTACH_BASE_MS, 'input_while_detached');
   }
+}
+
+// A zero-count release can still click in Chromium when the press had count 1.
+// Run in the isolated world of each frame: the pressed element may be inside
+// an iframe or have pointer capture. Keep the real mouseup for drag cleanup.
+function guardCanceledClick(deadline) {
+  if (Date.now() >= deadline) return;
+  let release;
+  let timer = setTimeout(clear, 1000);
+
+  function clear() {
+    clearTimeout(timer);
+    window.removeEventListener('mousedown', clear, true);
+    window.removeEventListener('mouseup', onUp, true);
+    window.removeEventListener('click', onClick, true);
+  }
+
+  function onUp(event) {
+    if (!event.isTrusted || event.button !== 0) return;
+    release = event;
+    clearTimeout(timer);
+    timer = setTimeout(clear, 0);
+  }
+
+  function onClick(event) {
+    if (!release || !event.isTrusted || event.button !== 0 || !event.detail ||
+        event.clientX !== release.clientX || event.clientY !== release.clientY) return;
+    clear();
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+
+  window.addEventListener('mousedown', clear, true);
+  window.addEventListener('mouseup', onUp, true);
+  window.addEventListener('click', onClick, true);
+}
+
+// Only cancellation needs an async step. Keep subsequent mouse events behind
+// it, without adding a round trip to ordinary movement or clicks.
+let pendingRelease = null;
+
+function routeMouseEvent(tabId, evt) {
+  if (pendingRelease) {
+    return pendingRelease.then(() => routeMouseEvent(tabId, evt));
+  }
+  if (tabId !== hostState.capturedTabId || !hostState.debuggerAttached) return;
+  if (evt.action !== 'up' || evt.clickCount !== 0 || (evt.button && evt.button !== 'left')) {
+    return dispatchMouseEvent(tabId, evt);
+  }
+
+  // A slow frame must not keep the button down or block the input queue.
+  const maxWait = 250;
+  let timer;
+  const timeout = new Promise(resolve => { timer = setTimeout(resolve, maxWait); });
+  const guard = chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    injectImmediately: true,
+    func: guardCanceledClick,
+    args: [Date.now() + maxWait]
+  });
+  pendingRelease = Promise.race([guard, timeout]).catch(() => {
+    // A frame may have navigated. Still release the button on the original tab.
+  }).then(() => {
+    clearTimeout(timer);
+    pendingRelease = null;
+    if (tabId === hostState.capturedTabId && hostState.debuggerAttached) {
+      dispatchMouseEvent(tabId, evt);
+    }
+  });
+  return pendingRelease;
 }
 
 function dispatchMouseEvent(tabId, evt) {
@@ -2092,10 +2161,7 @@ function dispatchMouseEvent(tabId, evt) {
     button = evt.button || 'left';
   }
 
-  // clickCount must be ≥1 on BOTH mousePressed and mouseReleased for Blink to
-  // synthesize a 'click' event. A release with clickCount:0 suppresses the
-  // click — that's what was breaking LinkedIn header dropdowns and other
-  // custom controls that listen on 'click' rather than raw mouseup.
+  // Preserve explicit counts, including zero on canceled releases.
   let clickCount;
   if (evt.action === 'move') {
     clickCount = 0;
