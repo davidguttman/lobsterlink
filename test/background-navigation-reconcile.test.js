@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -79,9 +79,9 @@ function createChromeStub(options = {}) {
       detach: async () => {}
     },
     scripting: {
-      executeScript: async ({ func, target, files }) => {
+      executeScript: async ({ func, target, files, args }) => {
         if (options.executeScriptHandler) {
-          const handled = options.executeScriptHandler({ func, target, files });
+          const handled = options.executeScriptHandler({ func, target, files, args });
           if (handled !== undefined) return await handled;
         }
         if (typeof func === 'function') return [{ result: 2 }];
@@ -345,4 +345,93 @@ describe('background navigation screencast reconciliation', () => {
     ].includes(command.method))).toEqual([]);
   });
 
+});
+
+describe('canceled mouse releases', () => {
+  async function setup(options = {}) {
+    const { context, debuggerCommands } = loadBackground(options);
+    const hooks = context.__lobsterlinkBackgroundTestHooks;
+    await hooks.ensureHostStateLoadedForTest();
+    hooks.setHostStateForTest({ hosting: true, capturedTabId: 42, debuggerAttached: true });
+    const send = (action, clickCount) => context.handleInputEvent({
+      type: 'mouse', action, button: 'left', buttons: action === 'down' ? 1 : 0,
+      x: 40, y: 50, clickCount
+    });
+    const inputs = () => debuggerCommands.filter(c => c.method === 'Input.dispatchMouseEvent')
+      .map(c => c.params.type);
+    return { send, inputs, hooks };
+  }
+
+  it('blocks the Chromium click following a canceled press, not a subsequent tap', async () => {
+    const listeners = new Map();
+    const window = {
+      addEventListener(name, fn) { listeners.set(name, fn); },
+      removeEventListener(name, fn) { if (listeners.get(name) === fn) listeners.delete(name); }
+    };
+    const { send, inputs } = await setup({
+      executeScriptHandler({ func, target, args }) {
+        expect(target).toEqual({ tabId: 42, allFrames: true });
+        vm.runInNewContext(`(${func})(...args)`, { window, setTimeout, clearTimeout, args });
+      }
+    });
+    function fire(type, overrides = {}) {
+      const event = { isTrusted: true, button: 0, detail: 1, clientX: 40, clientY: 50,
+        preventDefault: vi.fn(), stopImmediatePropagation: vi.fn(), ...overrides };
+      listeners.get(type)?.(event);
+      return event;
+    }
+    await send('down', 1);
+    await send('up', 0);
+    expect(inputs()).toEqual(['mousePressed', 'mouseReleased']);
+    // Blink may synthesize a click based on the press count even for clickCount: 0 on release.
+    expect(fire('mouseup').preventDefault).not.toHaveBeenCalled();
+    expect(fire('click', { detail: 0 }).preventDefault).not.toHaveBeenCalled();
+    expect(fire('click', { isTrusted: false }).preventDefault).not.toHaveBeenCalled();
+    expect(fire('click', { clientX: 20 }).preventDefault).not.toHaveBeenCalled();
+    const click = fire('click');
+    expect(click.preventDefault).toHaveBeenCalledOnce();
+    expect(click.stopImmediatePropagation).toHaveBeenCalledOnce();
+    await send('down', 1);
+    await send('up', 1);
+    expect(fire('click').preventDefault).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(0);
+  });
+
+  it('does not let later input overtake a cancellation even if injection fails', async () => {
+    const guard = createDeferred();
+    const { send, inputs } = await setup({ executeScriptHandler: () => guard.promise });
+    const release = send('up', 0);
+    const next = send('down', 1);
+    expect(inputs()).toEqual([]);
+    guard.reject(new Error('frame navigated'));
+    await Promise.all([release, next]);
+    expect(inputs()).toEqual(['mouseReleased', 'mousePressed']);
+  });
+
+  it('releases once if a frame stalls, even when injection finishes later', async () => {
+    vi.useFakeTimers();
+    try {
+      const guard = createDeferred();
+      const { send, inputs } = await setup({ executeScriptHandler: () => guard.promise });
+      const release = send('up', 0);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(inputs()).toEqual(['mouseReleased']);
+      guard.resolve([]);
+      await release;
+      expect(inputs()).toEqual(['mouseReleased']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops pending input when the captured tab changes', async () => {
+    const guard = createDeferred();
+    const { send, inputs, hooks } = await setup({ executeScriptHandler: () => guard.promise });
+    const release = send('up', 0);
+    const tap = send('down', 1);
+    hooks.setHostStateForTest({ capturedTabId: 43 });
+    guard.resolve([]);
+    await Promise.all([release, tap]);
+    expect(inputs()).toEqual([]);
+  });
 });
