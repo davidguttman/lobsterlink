@@ -4,8 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>LobsterLink</title>
-  <link rel="icon"
-    href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🦞</text></svg>">
+  <link rel="icon" type="image/png" href="/art/icon.png">
   <meta name="description" content="Let a human complete blocked steps in an agent's browser, without sharing credentials.">
   <meta property="og:title" content="LobsterLink">
   <meta property="og:description" content="Let a human complete blocked steps in an agent's browser, without sharing credentials.">
@@ -14,184 +13,62 @@
   <meta name="twitter:title" content="LobsterLink">
   <meta name="twitter:description" content="Let a human complete blocked steps in an agent's browser, without sharing credentials.">
   <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-
-    html, body {
-      min-height: 100%;
-      background:
-        radial-gradient(circle at top left, rgba(95, 140, 255, 0.14), transparent 34%),
-        radial-gradient(circle at top right, rgba(47, 199, 161, 0.10), transparent 30%),
-        linear-gradient(180deg, #0b1020 0%, #0d1326 100%);
-      color: #e8eefc;
-      font-family: system-ui, sans-serif;
+    /* David's plain look for developer tools: near-black violet, Plex Mono, hard edges, pink for the one main action. */
+    @font-face { font-family: 'IBM Plex Mono'; src: url(/fonts/IBMPlexMono-Regular.woff2) format('woff2'); font-weight: 400; font-display: swap; }
+    @font-face { font-family: 'IBM Plex Mono'; src: url(/fonts/IBMPlexMono-Bold.woff2) format('woff2'); font-weight: 600 700; font-display: swap; }
+    :root {
+      color-scheme: dark;
+      --bg: #11091e; --panel: #1a0d2e; --line: #3c2a5e; --edge: #6b4fa0;
+      --fg: #ffffff; --soft: #d4c9e3; --muted: #a593c4;
+      --pink: #ff6ec7; --cyan: #5ffbf1; --yellow: #f9f871; --ink: #261642;
+      --mono: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
     }
-
-    body {
-      padding: 56px 24px 72px;
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body { margin: 0; background: var(--bg); color: var(--soft); font: 18px/1.6 var(--mono); }
+    h1, h2, h3, strong { color: var(--fg); }
+    h1 { font-size: clamp(1.6rem, 4.6vw, 2.25rem); line-height: 1.2; margin: 0 0 1rem; text-shadow: 3px 3px 0 #3c1a6b; text-wrap: balance; }
+    h2 { font-size: 1.5rem; margin: 3rem 0 .75rem; }
+    h3 { font-size: 1.15rem; margin: 1.5rem 0 .5rem; }
+    p, ul, ol, dl, table, pre { margin: 0 0 1rem; }
+    a { color: var(--cyan); text-underline-offset: 3px; }
+    a:hover { color: var(--yellow); }
+    code { font-family: var(--mono); font-variant-ligatures: none; color: var(--cyan); overflow-wrap: anywhere; }
+    pre { background: var(--panel); border: 3px solid var(--line); padding: 1rem; overflow-x: auto; }
+    pre code { font-size: 1rem; overflow-wrap: normal; }
+    .key {
+      min-height: 58px; padding: 10px 24px 16px; border: 3px solid #08040f; border-radius: 0;
+      background: var(--pink); color: var(--ink); font: 700 1.2rem var(--mono); cursor: pointer;
+      box-shadow: inset 0 3px 0 #ffc0e6, inset 0 -5px 0 #d0308f;
     }
+    .key:hover { filter: brightness(1.06); }
+    .key:active { box-shadow: none; padding: 13px 24px; }
+    .key:disabled { opacity: .55; cursor: default; }
+    :focus-visible { outline: 3px solid var(--yellow); outline-offset: 3px; }
 
-    .landing-inner {
-      max-width: 720px;
-      margin: 0 auto;
-      display: flex;
-      flex-direction: column;
-      gap: 56px;
-    }
-
-    .eyebrow {
-      margin: 0 0 14px;
-      color: #2fc7a1;
-      font-size: 12px;
-      font-weight: 700;
-      letter-spacing: 0.14em;
-      text-transform: uppercase;
-    }
-
-    h1 {
-      margin: 0;
-      font-size: 36px;
-      line-height: 1.15;
-      font-weight: 700;
-      color: #fff;
-      max-width: 640px;
-    }
-
-    .steps {
-      list-style: none;
-      padding: 0;
-      margin: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 18px;
-    }
-
-    .steps li {
-      display: flex;
-      align-items: flex-start;
-      gap: 18px;
-    }
-
-    .step-num {
-      flex: 0 0 auto;
-      width: 36px;
-      height: 36px;
-      border-radius: 50%;
-      background: linear-gradient(180deg, #6994ff, #4b71dc);
-      color: #fff;
-      font-weight: 700;
-      font-size: 15px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .step-text {
-      font-size: 17px;
-      line-height: 1.45;
-      color: #e8eefc;
-      padding-top: 6px;
-    }
-
-    .step-text code {
-      background: rgba(95, 140, 255, 0.14);
-      color: #b8ccff;
-      padding: 2px 6px;
-      border-radius: 6px;
-      font: 0.92em/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    }
-
-    .cta-block {
-      background: linear-gradient(180deg, rgba(36, 58, 112, 0.78), rgba(21, 33, 64, 0.9));
-      border: 1px solid rgba(95, 140, 255, 0.35);
-      border-radius: 18px;
-      padding: 28px 24px;
-      text-align: center;
-    }
-
-    .cta-lead {
-      margin: 0 0 18px;
-      color: #c8d6ff;
-      font-size: 14px;
-    }
-
-    .cta-btn {
-      border: none;
-      padding: 14px 24px;
-      border-radius: 12px;
-      background: linear-gradient(180deg, #6994ff, #4b71dc);
-      color: #fff;
-      font: 600 15px/1 system-ui, sans-serif;
-      cursor: pointer;
-      transition: filter 0.12s ease, background 0.2s ease;
-    }
-
-    .cta-btn:hover { filter: brightness(1.08); }
-    .cta-btn.copied {
-      background: linear-gradient(180deg, #3fd6a9, #25a583);
-    }
-
-    .faq {
-      display: flex;
-      flex-direction: column;
-      gap: 26px;
-    }
-
-    .faq h2 {
-      margin: 0;
-      font-size: 12px;
-      font-weight: 700;
-      color: #8d9cc4;
-      letter-spacing: 0.14em;
-      text-transform: uppercase;
-    }
-
-    .qa {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .qa h3 {
-      margin: 0;
-      font-size: 17px;
-      font-weight: 600;
-      color: #e8eefc;
-    }
-
-    .qa p {
-      margin: 0;
-      font-size: 15px;
-      line-height: 1.55;
-      color: #b0bcd8;
-    }
-
-    .landing-footer {
-      padding-top: 24px;
-      border-top: 1px solid rgba(55, 74, 126, 0.5);
-      font-size: 14px;
-      color: #8d9cc4;
-      display: flex;
-      gap: 16px;
-      align-items: center;
-      justify-content: space-between;
-    }
-
-    .landing-footer a {
-      color: #b8ccff;
-      text-decoration: none;
-    }
-
-    .landing-footer a:hover {
-      color: #e8eefc;
-      text-decoration: underline;
-    }
-
-    @media (max-width: 680px) {
-      body { padding: 36px 20px 56px; }
-      .landing-inner { gap: 44px; }
-      h1 { font-size: 26px; }
-      .step-text { font-size: 16px; }
-    }
+    /* ---------- this site ---------- */
+    /* ---------- the scene ---------- */
+    .scene { background: #2e0154 url(/art/gate.webp) right bottom / cover no-repeat; image-rendering: pixelated; border-bottom: 4px solid #08040f; }
+    .scene h1 { font-size: clamp(2.1rem, 4.4vw, 3.5rem); line-height: 1.12; text-shadow: 4px 4px 0 #11091e; }
+    .scene p { font-size: 1.2rem; color: #fff; }
+    @media (max-width: 800px) { .scene { background-size: auto 300px; background-position: 86% bottom; } }
+    .wrap { max-width: 72rem; margin: 0 auto; padding: 0 1.25rem; }
+    .scene { padding: 1.5rem 0 11rem; }
+    .scene h1 { max-width: 19ch; font-size: clamp(1.9rem, 3.5vw, 2.9rem); }
+    .eyebrow { display: flex; align-items: center; gap: 12px; margin: 0 0 2.5rem; font-weight: 700; }
+    .eyebrow img { width: 48px; height: 48px; image-rendering: pixelated; }
+    .landing-inner { padding-top: 3rem; padding-bottom: 3rem; display: flex; flex-direction: column; gap: 3rem; }
+    .landing-inner > * { max-width: 50rem; }
+    @media (max-width: 800px) { .scene { padding-bottom: 320px; } .scene .key { width: 100%; } }
+    .steps { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 18px; }
+    .steps li { display: flex; align-items: flex-start; gap: 18px; }
+    .step-num { flex: none; width: 48px; height: 48px; font-size: 1.3rem; display: grid; place-items: center; background: var(--panel); border: 3px solid var(--edge); color: var(--yellow); font-weight: 700; }
+    .step-text { padding-top: 8px; font-size: 1.15rem; }
+    .faq { display: flex; flex-direction: column; gap: 24px; }
+    .faq h2, .qa h3 { margin: 0; }
+    .qa { display: flex; flex-direction: column; gap: 6px; }
+    .qa p { margin: 0; }
+    .landing-footer { padding-top: 20px; border-top: 3px solid var(--line); font-size: .9rem; color: var(--muted); display: flex; justify-content: space-between; }
   </style>
 </head>
 <body>
@@ -211,12 +88,14 @@
       if (params.get('host')) location.replace('/viewer/#' + params.toString());
     })();
   </script>
-  <div class="landing-inner">
-    <header>
-      <p class="eyebrow">LobsterLink</p>
+  <header class="scene">
+    <div class="wrap">
+      <p class="eyebrow"><img src="/art/icon.png" alt=""> LobsterLink</p>
       <h1>Let a human complete blocked steps in an agent's browser, without sharing credentials.</h1>
-    </header>
-
+      <button id="copy-install" class="key">Copy install instructions</button>
+    </div>
+  </header>
+  <div class="landing-inner wrap">
     <ol class="steps">
       <li>
         <span class="step-num">1</span>
@@ -231,11 +110,6 @@
         <span class="step-text">You open it, finish the step, close the tab. The agent keeps going.</span>
       </li>
     </ol>
-
-    <div class="cta-block">
-      <p class="cta-lead">Don't have LobsterLink yet? Tell your agent to install it.</p>
-      <button id="copy-install" class="cta-btn">Copy install instructions for my agent</button>
-    </div>
 
     <section class="faq">
       <h2>Questions</h2>
@@ -281,12 +155,10 @@
       var resetTimer = null;
       btn.addEventListener('click', function () {
         navigator.clipboard.writeText(installText).then(function () {
-          btn.textContent = 'Copied! Now paste into your agent.';
-          btn.classList.add('copied');
+          btn.textContent = 'Copied. Paste into your agent';
           if (resetTimer) clearTimeout(resetTimer);
           resetTimer = setTimeout(function () {
             btn.textContent = defaultLabel;
-            btn.classList.remove('copied');
           }, 2400);
         }).catch(function () {
           btn.textContent = 'Copy failed — select and copy manually';

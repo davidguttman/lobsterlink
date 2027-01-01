@@ -14,7 +14,10 @@
   <meta name="twitter:title" content="LobsterLink">
   <meta name="twitter:description" content="Let a human complete blocked steps in an agent's browser, without sharing credentials.">
   <style>
+    @font-face { font-family: 'IBM Plex Mono'; src: url(/fonts/IBMPlexMono-Regular.woff2) format('woff2'); font-weight: 400; font-display: swap; }
+    @font-face { font-family: 'IBM Plex Mono'; src: url(/fonts/IBMPlexMono-Bold.woff2) format('woff2'); font-weight: 600 700; font-display: swap; }
     * { margin: 0; padding: 0; box-sizing: border-box; }
+    button, input, select { font-family: inherit; }
     :root {
       --nav-height: 40px;
       --safe-top: env(safe-area-inset-top, 0px);
@@ -24,7 +27,7 @@
       height: 100%;
       background: #000;
       color: #e0e0e0;
-      font-family: system-ui, sans-serif;
+      font-family: 'IBM Plex Mono', ui-monospace, monospace;
       overflow: hidden;
     }
     body {
@@ -39,48 +42,48 @@
       padding-top: calc(6px + var(--safe-top));
       padding-left: calc(10px + env(safe-area-inset-left, 0px));
       padding-right: calc(10px + env(safe-area-inset-right, 0px));
-      background: #1a1a2e;
-      border-bottom: 1px solid #333;
+      background: #1a0d2e;
+      border-bottom: 1px solid #3c2a5e;
       height: var(--header-total);
       position: relative;
       z-index: 20;
     }
     .nav-btn {
-      background: #16213e;
-      border: 1px solid #333;
+      background: #2a1650;
+      border: 1px solid #3c2a5e;
       color: #ccc;
-      border-radius: 4px;
+      border-radius: 0;
       width: 30px; height: 28px;
       cursor: pointer; font-size: 14px;
       display: flex; align-items: center; justify-content: center;
       flex-shrink: 0;
     }
-    .nav-btn:hover { background: #1a1a4e; border-color: #5568f0; }
-    .nav-btn.danger:hover { border-color: #f05555; }
+    .nav-btn:hover { background: #3c1a6b; border-color: #ff6ec7; }
+    .nav-btn.danger:hover { border-color: #ff7a7a; }
     #btn-mobile-paste { width: auto; padding: 0 10px; font-size: 12px; }
     .mobile-only { display: none; }
 
     #url-bar {
       flex: 1; min-width: 0;
-      background: #0f0f23; border: 1px solid #333; border-radius: 4px;
+      background: #08040f; border: 1px solid #3c2a5e; border-radius: 0;
       color: #fff; padding: 4px 8px; font-size: 13px; height: 28px;
     }
-    #url-bar:focus { border-color: #5568f0; outline: none; }
+    #url-bar:focus { border-color: #ff6ec7; outline: none; }
 
     #tab-select, #viewport-select {
-      max-width: 200px; background: #0f0f23; border: 1px solid #333;
-      border-radius: 4px; color: #fff; padding: 2px 4px; font-size: 12px;
+      max-width: 200px; background: #08040f; border: 1px solid #3c2a5e;
+      border-radius: 0; color: #fff; padding: 2px 4px; font-size: 12px;
       height: 28px; flex-shrink: 0;
     }
 
     #connection-status {
-      font-size: 11px; padding: 2px 8px; border-radius: 10px;
+      font-size: 11px; padding: 2px 8px; border-radius: 0;
       background: #333; color: #888; white-space: nowrap; flex-shrink: 0;
     }
-    #connection-status.connected { background: #1a4a1a; color: #55f068; }
-    #connection-status.connecting { background: #4a3a1a; color: #f0c055; }
+    #connection-status.connected { background: #0d3a46; color: #5ffbf1; }
+    #connection-status.connecting { background: #4a3a1a; color: #f9f871; }
     #connection-status.reconnecting { background: #4a2a1a; color: #f09055; }
-    #connection-status.error { background: #4a1a1a; color: #f05555; }
+    #connection-status.error { background: #4a1a1a; color: #ff7a7a; }
 
     #video-container {
       width: 100vw;
@@ -148,9 +151,9 @@
       gap: 10px;
       padding: 14px;
       border: 1px solid rgba(255,255,255,0.14);
-      border-radius: 14px;
-      background: #101426;
-      box-shadow: 0 18px 60px rgba(0,0,0,0.45);
+      border-radius: 0;
+      background: #1a0d2e;
+      
     }
     .mobile-paste-title {
       color: #fff;
@@ -158,22 +161,22 @@
       font-weight: 700;
     }
     .mobile-paste-help {
-      color: #aeb7d4;
+      color: #d4c9e3;
       font-size: 13px;
       line-height: 1.35;
     }
     .mobile-paste-input {
       width: 100%;
       min-height: 44px;
-      border: 1px solid #3a4260;
-      border-radius: 10px;
-      background: #080b16;
+      border: 1px solid #6b4fa0;
+      border-radius: 0;
+      background: #08040f;
       color: #fff;
-      font: 16px system-ui, sans-serif;
+      font: 16px 'IBM Plex Mono', ui-monospace, monospace;
       padding: 10px 12px;
       outline: none;
     }
-    .mobile-paste-input:focus { border-color: #5568f0; }
+    .mobile-paste-input:focus { border-color: #ff6ec7; }
     .mobile-paste-actions {
       display: flex;
       justify-content: flex-end;
@@ -181,11 +184,11 @@
     .mobile-paste-cancel {
       min-height: 40px;
       padding: 0 16px;
-      border: 1px solid #3a4260;
-      border-radius: 10px;
-      background: #16213e;
+      border: 1px solid #6b4fa0;
+      border-radius: 0;
+      background: #2a1650;
       color: #e0e0e0;
-      font: 14px system-ui, sans-serif;
+      font: 14px 'IBM Plex Mono', ui-monospace, monospace;
     }
 
     @media (pointer: coarse), (hover: none) {
@@ -204,7 +207,7 @@
       #viewport-select { display: none; }
       #connection-status {
         width: 10px; height: 10px;
-        padding: 0; border-radius: 50%;
+        padding: 0; border-radius: 0;
         font-size: 0; overflow: hidden;
       }
     }
@@ -233,7 +236,7 @@
 
       #connection-status {
         width: 10px; height: 10px;
-        padding: 0; border-radius: 50%;
+        padding: 0; border-radius: 0;
         font-size: 0; overflow: hidden;
       }
     }
@@ -251,16 +254,16 @@
     }
     #connect-overlay.hidden { display: none; }
     #connect-overlay input {
-      width: 280px; padding: 10px; border: 1px solid #333; border-radius: 6px;
-      background: #0f0f23; color: #fff; font-size: 15px; text-align: center;
+      width: 280px; padding: 10px; border: 1px solid #3c2a5e; border-radius: 0;
+      background: #08040f; color: #fff; font-size: 15px; text-align: center;
     }
     #connect-overlay button {
-      padding: 10px 32px; border: none; border-radius: 6px;
-      background: #5568f0; color: #fff; font-size: 14px; cursor: pointer;
+      padding: 10px 32px; border: none; border-radius: 0;
+      background: #ff6ec7; color: #261642; font-weight: 700; font-size: 14px; cursor: pointer;
     }
-    #connect-overlay button:hover { background: #4455cc; }
+    #connect-overlay button:hover { background: #ff8fd4; }
     #connect-overlay .msg { font-size: 13px; color: #888; }
-    #connect-overlay .error { color: #f05555; font-size: 13px; }
+    #connect-overlay .error { color: #ff7a7a; font-size: 13px; }
 
     #debug-panel {
       position: absolute;
@@ -271,7 +274,7 @@
       max-width: min(420px, calc(100vw - 24px));
       padding: 8px 10px;
       border: 1px solid rgba(255,255,255,0.15);
-      border-radius: 6px;
+      border-radius: 0;
       background: rgba(8, 12, 22, 0.82);
       color: #d6dfef;
       font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
